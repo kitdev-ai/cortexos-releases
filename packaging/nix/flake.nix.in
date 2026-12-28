@@ -1,0 +1,242 @@
+# CortexOS flake (template: @VERSION@, @SHA256_X86_64_SRI@ and @SHA256_AARCH64_SRI@ are filled in
+# at release time). Packages the prebuilt release tarball; it does not build from source.
+#
+# NixOS usage:
+#   inputs.cortexos.url = "<flake reference for this file, as published on the releases page>";
+#   imports = [ inputs.cortexos.nixosModules.cortexos ];
+#   services.cortexos.enable = true;
+#   users.users.<you>.extraGroups = [ "cortex" ];
+{
+  description = "CortexOS: Linux memory, telemetry and copy-on-write sandbox substrate for coding agents";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      version = "@VERSION@";
+
+      tarballs = {
+        x86_64-linux = {
+          arch = "x86_64";
+          hash = "@SHA256_X86_64_SRI@";
+        };
+        aarch64-linux = {
+          arch = "aarch64";
+          hash = "@SHA256_AARCH64_SRI@";
+        };
+      };
+
+      mkCortexos = system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            config.allowUnfreePredicate = pkg: (nixpkgs.lib.getName pkg) == "cortexos";
+          };
+          t = tarballs.${system};
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "cortexos";
+          inherit version;
+
+          src = pkgs.fetchurl {
+            url = "https://github.com/kitdev-ai/cortexos-releases/releases/download/v${version}/cortexos-${version}-linux-${t.arch}.tar.zst";
+            hash = t.hash;
+          };
+
+          # GNU tar unpacks .tar.zst when zstd is on PATH; autoPatchelfHook rewrites the glibc
+          # interpreter and RPATH of the prebuilt binaries.
+          nativeBuildInputs = [ pkgs.zstd pkgs.autoPatchelfHook ];
+          buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+
+          dontConfigure = true;
+          dontBuild = true;
+          # Release binaries are shipped as-is (they embed the BPF object).
+          dontStrip = true;
+
+          installPhase = ''
+            runHook preInstall
+
+            install -Dm0755 bin/cortexd          $out/bin/cortexd
+            install -Dm0755 bin/cortex           $out/bin/cortex
+            install -Dm0755 bin/cortex-hook-emit $out/bin/cortex-hook-emit
+
+            install -dm0755 $out/lib/systemd/system
+            sed "s|@BINDIR@|$out/bin|g" share/cortexos/systemd/cortexd.service.in \
+              > $out/lib/systemd/system/cortexd.service
+            install -m0644 share/cortexos/systemd/cortexos.slice $out/lib/systemd/system/cortexos.slice
+
+            install -dm0755 $out/share/cortexos
+            cp -r share/cortexos/. $out/share/cortexos/
+
+            install -Dm0644 LICENSE                $out/share/doc/cortexos/LICENSE
+            install -Dm0644 BPF-SOURCE-NOTICE.md   $out/share/doc/cortexos/BPF-SOURCE-NOTICE.md
+            install -Dm0644 THIRD_PARTY_NOTICES.md $out/share/doc/cortexos/THIRD_PARTY_NOTICES.md
+
+            runHook postInstall
+          '';
+
+          meta = with pkgs.lib; {
+            description = "CortexOS substrate daemon (cortexd) and CLI (cortex)";
+            homepage = "https://github.com/kitdev-ai/cortexos-releases";
+            license = licenses.unfree;
+            platforms = [ "x86_64-linux" "aarch64-linux" ];
+            sourceProvenance = [ sourceTypes.binaryNativeCode ];
+            mainProgram = "cortex";
+          };
+        };
+    in
+    {
+      packages = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: rec {
+        cortexos = mkCortexos system;
+        default = cortexos;
+      });
+
+      nixosModules.cortexos = { config, lib, pkgs, ... }:
+        let
+          cfg = config.services.cortexos;
+          bin = "${cfg.package}/bin";
+        in
+        {
+          options.services.cortexos = {
+            enable = lib.mkEnableOption "the CortexOS substrate daemon (cortexd)";
+
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.cortexos;
+              defaultText = lib.literalExpression "cortexos.packages.\${system}.cortexos";
+              description = "The CortexOS package to use.";
+            };
+
+            configFile = lib.mkOption {
+              type = lib.types.path;
+              default = "${cfg.package}/share/cortexos/config.default.toml";
+              defaultText = lib.literalExpression "\"\${cfg.package}/share/cortexos/config.default.toml\"";
+              description = "Daemon configuration, installed as /etc/cortexos/config.toml.";
+            };
+
+            policyFile = lib.mkOption {
+              type = lib.types.path;
+              default = "${cfg.package}/share/cortexos/policy.default.toml";
+              defaultText = lib.literalExpression "\"\${cfg.package}/share/cortexos/policy.default.toml\"";
+              description = "Default-deny policy, installed as /etc/cortexos/policy.toml.";
+            };
+          };
+
+          config = lib.mkIf cfg.enable {
+            warnings = lib.optional
+              (lib.versionOlder config.boot.kernelPackages.kernel.version "6.11")
+              "services.cortexos: kernel ${config.boot.kernelPackages.kernel.version} is older than 6.11; some cortexd eBPF and pidfd features degrade. A newer kernel (boot.kernelPackages = pkgs.linuxPackages_latest) is recommended.";
+
+            environment.systemPackages = [ cfg.package ];
+
+            # Members may use /run/cortexos/user.sock (0660 root:cortex).
+            users.groups.cortex = { };
+
+            # [unverified] NixOS normally installs environment.etc entries as symlinks into
+            # /etc/static -> /nix/store. cortexd opens some paths with openat2(RESOLVE_NO_SYMLINKS),
+            # so a symlinked config or policy could be refused. A non-"symlink" mode makes NixOS
+            # copy the file into /etc instead, which avoids the question.
+            environment.etc."cortexos/config.toml" = {
+              source = cfg.configFile;
+              mode = "0644";
+            };
+            environment.etc."cortexos/policy.toml" = {
+              source = cfg.policyFile;
+              mode = "0644";
+            };
+
+            # Same layout as the tmpfiles.d file shipped in the tarball. /cortex is a plain
+            # directory: cortexd mounts CortexFS there itself with mount(2).
+            systemd.tmpfiles.rules = [
+              "d /var/lib/cortexos         0700 root root -"
+              "d /var/lib/cortexos/backups 0700 root root -"
+              "d /var/log/cortexos         0700 root root -"
+              "d /run/cortexos             0711 root root -"
+              "d /cortex                   0755 root root -"
+            ];
+
+            # Mirrors cortexos.slice. MemoryMax/TasksMax are defaults; override with lib.mkForce.
+            systemd.slices.cortexos = {
+              description = "CortexOS (daemon + workspaces)";
+              sliceConfig = {
+                MemoryAccounting = true;
+                IOAccounting = true;
+                CPUAccounting = true;
+                TasksAccounting = true;
+                MemoryMax = lib.mkDefault "28G";
+                TasksMax = lib.mkDefault 20480;
+              };
+            };
+
+            # Mirrors cortexd.service. HARD RULES (same as the shipped unit):
+            #  * NO option that implies a private mount namespace (PrivateTmp, PrivateDevices,
+            #    PrivateMounts, ProtectSystem, ProtectHome, Read*Paths, InaccessiblePaths,
+            #    TemporaryFileSystem, BindPaths, ProtectKernel*, ProtectControlGroups, ProtectProc,
+            #    ProcSubset): they hide /cortex and every workspace overlay from the host.
+            #  * NO low LimitFSIZE: SQLite WAL/checkpoint writes would get SIGXFSZ.
+            #  * NO RestrictSUIDSGID: systemd implements it with a seccomp filter that makes every
+            #    openat2(2) fail with ENOSYS, which disables the openat2 path jails.
+            #  * NO SystemCallFilter (same reason).
+            systemd.services.cortexd = {
+              description = "CortexOS substrate daemon (/cortex)";
+              documentation = [ "https://github.com/kitdev-ai/cortexos-releases" ];
+              after = [ "local-fs.target" "systemd-modules-load.service" ];
+              wants = [ "local-fs.target" ];
+              wantedBy = [ "multi-user.target" ];
+              restartTriggers = [ cfg.configFile cfg.policyFile ];
+              startLimitIntervalSec = 60;
+              startLimitBurst = 5;
+              unitConfig.RequiresMountsFor = "/var/lib/cortexos";
+              environment.RUST_LOG = "info";
+              serviceConfig = {
+                Type = "notify";
+                NotifyAccess = "main";
+                ExecStartPre = "${bin}/cortexd recover-mounts --mountpoint /cortex";
+                ExecStart = "${bin}/cortexd --config /etc/cortexos/config.toml";
+                ExecStopPost = "${bin}/cortexd recover-mounts --mountpoint /cortex --workspaces=keep";
+                Restart = "on-failure";
+                RestartSec = 2;
+                TimeoutStartSec = 60;
+                TimeoutStopSec = 30;
+                KillMode = "mixed";
+                KillSignal = "SIGTERM";
+                WatchdogSec = 60;
+
+                Slice = "cortexos.slice";
+                Delegate = true;
+                DelegateSubgroup = "supervisor";
+                MemoryMax = lib.mkDefault "27G";
+                TasksMax = lib.mkDefault 20000;
+                OOMScoreAdjust = -800;
+
+                LimitNOFILE = 1048576;
+                LimitMEMLOCK = "infinity";
+                UMask = "0077";
+                WorkingDirectory = "/";
+                User = "root";
+
+                CapabilityBoundingSet = [
+                  "CAP_SYS_ADMIN" "CAP_BPF" "CAP_PERFMON" "CAP_SYS_PTRACE" "CAP_DAC_READ_SEARCH"
+                  "CAP_DAC_OVERRIDE" "CAP_CHOWN" "CAP_FOWNER" "CAP_FSETID" "CAP_MKNOD" "CAP_SETUID"
+                  "CAP_SETGID" "CAP_SETPCAP" "CAP_KILL" "CAP_SYS_RESOURCE"
+                ];
+                AmbientCapabilities = "";
+                NoNewPrivileges = true;
+                LockPersonality = true;
+                RestrictRealtime = true;
+                RestrictNamespaces = "mnt";
+                SystemCallArchitectures = "native";
+
+                RuntimeDirectory = "cortexos";
+                RuntimeDirectoryMode = "0711";
+                RuntimeDirectoryPreserve = "restart";
+                StateDirectory = "cortexos";
+                StateDirectoryMode = "0700";
+                LogsDirectory = "cortexos";
+                LogsDirectoryMode = "0700";
+              };
+            };
+          };
+        };
+    };
+}

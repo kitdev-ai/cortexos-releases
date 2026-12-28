@@ -1,0 +1,93 @@
+# cortexd.service (template: @BINDIR@ is replaced at install time, /usr/bin for distro packages,
+# /usr/local/bin for the standalone installer).
+#
+# CortexOS V3 root substrate daemon. Runs in cortexos.slice.
+#
+# HARD RULES:
+#  * NO option that implies a private mount namespace: PrivateTmp, PrivateDevices, PrivateMounts,
+#    ProtectSystem, ProtectHome, Read*Paths, InaccessiblePaths, TemporaryFileSystem, BindPaths,
+#    ProtectKernel*, ProtectControlGroups, ProtectProc, ProcSubset. Any of them hides /cortex and
+#    every workspace overlay from the host.
+#  * NO low LimitFSIZE on cortexd itself: SQLite WAL/checkpoint writes would get SIGXFSZ.
+#  * NO RestrictSUIDSGID= and NO SystemCallFilter= (see the note in [Service] below).
+#  * The only seccomp-backed options are the four listed below (RestrictNamespaces=mnt,
+#    SystemCallArchitectures=native, LockPersonality, RestrictRealtime). They and
+#    NoNewPrivileges are deliberately inherited by workspaces and the apply helper; cortexd resets
+#    oom_score_adj (500), umask (022), RLIMIT_NOFILE, RLIMIT_MEMLOCK and RLIMIT_CORE per child.
+#  * KillMode=mixed: `systemctl restart cortexd` kills running workspace processes (documented).
+#
+# Operators: change resource limits (MemoryMax, TasksMax, ...) with a drop-in
+# (`systemctl edit cortexd.service`), never by editing this file. Drop-ins must obey the rules above.
+[Unit]
+Description=CortexOS substrate daemon (/cortex)
+Documentation=https://github.com/kitdev-ai/cortexos-releases
+After=local-fs.target systemd-modules-load.service
+Wants=local-fs.target
+RequiresMountsFor=/var/lib/cortexos
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStartPre=@BINDIR@/cortexd recover-mounts --mountpoint /cortex
+ExecStart=@BINDIR@/cortexd --config /etc/cortexos/config.toml
+ExecStopPost=@BINDIR@/cortexd recover-mounts --mountpoint /cortex --workspaces=keep
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=60
+TimeoutStopSec=30
+KillMode=mixed
+KillSignal=SIGTERM
+WatchdogSec=60
+
+# --- cgroup v2 -----------------------------------------------------------------------------------
+# MemoryMax/TasksMax/OOMScoreAdjust are shipped defaults sized for a large workstation; operators
+# may override them via a drop-in. Keep MemoryMax below the slice's MemoryMax.
+Slice=cortexos.slice
+Delegate=yes
+DelegateSubgroup=supervisor
+MemoryMax=27G
+TasksMax=20000
+OOMScoreAdjust=-800
+
+# --- Process limits & identity -----------------------------------------------------------------
+LimitNOFILE=1048576
+LimitMEMLOCK=infinity
+UMask=0077
+WorkingDirectory=/
+# No `User=` line: system services already run as root, and on systemd 257 an explicit
+# `User=root` combined with NoNewPrivileges= and the seccomp-backed options below drops
+# CAP_SETUID from the permitted set (measured V3.2-2: CapPrm 0x...17f instead of 0x...1ff), which
+# breaks every uid drop (RepoReader, OpencodeDbTailer, BoundExecutor owner exec).
+
+# --- Capabilities & seccomp-backed hardening (no mount namespace) ------------------------------
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_MKNOD CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL CAP_SYS_RESOURCE
+AmbientCapabilities=
+NoNewPrivileges=yes
+# NO RestrictSUIDSGID=: systemd implements it with a seccomp filter that makes every openat2(2)
+# fail with ENOSYS (seccomp cannot inspect `struct open_how`), which silently disables the
+# openat2 path jails (host path resolution, `cortex exec --cwd`, the overlay resolver, the
+# :9470 dashboard) under this unit. The apply helper strips setuid/setgid bits itself;
+# `cortex doctor` reports an `openat2` check from inside cortexd.
+# NO SystemCallFilter= for the same reason (any filter that blocks openat2 breaks the jails).
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=mnt
+SystemCallArchitectures=native
+
+# --- Directories (cortexd never uses /tmp: scratch is /var/lib/cortexos/scratch) ---------------
+RuntimeDirectory=cortexos
+RuntimeDirectoryMode=0711
+RuntimeDirectoryPreserve=restart
+StateDirectory=cortexos
+StateDirectoryMode=0700
+LogsDirectory=cortexos
+LogsDirectoryMode=0700
+Environment=RUST_LOG=info
+# V3.2-w3: cap glibc malloc arenas (default 8 x cores); idle arenas pin dirty anon pages.
+Environment=MALLOC_ARENA_MAX=4
+# Never set LimitFSIZE low here. Never set PrivateTmp/ProtectSystem (mount namespace).
+
+[Install]
+WantedBy=multi-user.target

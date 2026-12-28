@@ -1,0 +1,100 @@
+name: Bug report
+description: Something does not work as documented.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+        **Security issues:** please do not file them here. Use private vulnerability reporting instead (see SECURITY.md).
+        Before pasting command output, check it for anything you consider private (paths, project names, host names).
+  - type: input
+    id: version
+    attributes:
+      label: CortexOS version
+      description: Output of `cortex --version`
+      placeholder: cortex 3.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation method
+      options:
+        - install.sh (curl)
+        - install.sh --offline (tarball)
+        - .deb package
+        - .rpm package
+        - AUR (cortexos-bin)
+        - Nix flake / NixOS module
+        - static musl CLI tarball
+        - other
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      description: For example `Ubuntu 24.04`, `Fedora 42`, `Debian 12`. Output of `. /etc/os-release; echo "$PRETTY_NAME"`
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and architecture
+      description: Output of `uname -rm`
+      placeholder: 6.8.0-51-generic x86_64
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - bare metal
+        - virtual machine
+        - WSL2
+        - container
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`cortex doctor --json`"
+      description: Run `cortex doctor --json` (as the user who saw the problem; add `sudo` if the daemon is not reachable) and paste the output.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you run, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. sudo sh install.sh
+        2. cortex workspace create demo --lower ./repo
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: For example `journalctl -u cortexd -b --no-pager | tail -n 100`, or installer output.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this has not been reported.
+          required: true
+        - label: I removed anything private from the output above.
+          required: true

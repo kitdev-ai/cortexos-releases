@@ -1,0 +1,66 @@
+# Maintainer: Kitdev AI <kitdev-ai@users.noreply.github.com>
+#
+# Template: @VERSION@, @SHA256_X86_64@ and @SHA256_AARCH64@ are filled in at release time.
+#
+# Post-install notes (no install= script is shipped; pacman runs the sysusers and tmpfiles hooks
+# for the files below automatically):
+#   systemctl enable --now cortexd.service
+#   usermod -aG cortex <user>        # user.sock access for non-root users; log in again
+#   cortex doctor
+# Arch does not apply systemd presets on install, so no preset file is packaged.
+#
+# fuse3 is not a dependency: cortexd mounts CortexFS on /cortex directly with mount(2) and does
+# not use fusermount3 or libfuse.
+
+pkgname=cortexos-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="CortexOS: Linux memory, telemetry and copy-on-write sandbox substrate for coding agents (cortexd + cortex CLI)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/kitdev-ai/cortexos-releases"
+license=('LicenseRef-CortexOS-Proprietary')
+depends=('glibc' 'systemd')
+provides=('cortexos')
+conflicts=('cortexos')
+backup=('etc/cortexos/config.toml' 'etc/cortexos/policy.toml')
+options=('!strip' '!debug')
+source_x86_64=("https://github.com/kitdev-ai/cortexos-releases/releases/download/v${pkgver}/cortexos-${pkgver}-linux-x86_64.tar.zst")
+source_aarch64=("https://github.com/kitdev-ai/cortexos-releases/releases/download/v${pkgver}/cortexos-${pkgver}-linux-aarch64.tar.zst")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+  local _src="${srcdir}/cortexos-${pkgver}-linux-${CARCH}"
+  local _share="${_src}/share/cortexos"
+
+  # Binaries
+  install -Dm0755 "${_src}/bin/cortexd" "${pkgdir}/usr/bin/cortexd"
+  install -Dm0755 "${_src}/bin/cortex" "${pkgdir}/usr/bin/cortex"
+  install -Dm0755 "${_src}/bin/cortex-hook-emit" "${pkgdir}/usr/bin/cortex-hook-emit"
+
+  # systemd units (the service template is rendered for /usr/bin)
+  install -dm0755 "${pkgdir}/usr/lib/systemd/system"
+  sed 's|@BINDIR@|/usr/bin|g' "${_share}/systemd/cortexd.service.in" \
+    > "${pkgdir}/usr/lib/systemd/system/cortexd.service"
+  chmod 0644 "${pkgdir}/usr/lib/systemd/system/cortexd.service"
+  if grep -q '@BINDIR@' "${pkgdir}/usr/lib/systemd/system/cortexd.service"; then
+    echo "cortexd.service still contains @BINDIR@" >&2
+    return 1
+  fi
+  install -Dm0644 "${_share}/systemd/cortexos.slice" "${pkgdir}/usr/lib/systemd/system/cortexos.slice"
+
+  # sysusers.d (group cortex) and tmpfiles.d (state, logs, /run/cortexos, /cortex)
+  install -Dm0644 "${_share}/sysusers.d/cortexos.conf" "${pkgdir}/usr/lib/sysusers.d/cortexos.conf"
+  install -Dm0644 "${_share}/tmpfiles.d/cortexos.conf" "${pkgdir}/usr/lib/tmpfiles.d/cortexos.conf"
+
+  # Configuration: editable copies in /etc (backup=), pristine copies in /usr/share
+  install -Dm0644 "${_share}/config.default.toml" "${pkgdir}/etc/cortexos/config.toml"
+  install -Dm0644 "${_share}/policy.default.toml" "${pkgdir}/etc/cortexos/policy.toml"
+  install -Dm0644 "${_share}/config.default.toml" "${pkgdir}/usr/share/cortexos/config.default.toml"
+  install -Dm0644 "${_share}/policy.default.toml" "${pkgdir}/usr/share/cortexos/policy.default.toml"
+
+  # License and notices
+  install -Dm0644 "${_src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm0644 "${_src}/BPF-SOURCE-NOTICE.md" "${pkgdir}/usr/share/licenses/${pkgname}/BPF-SOURCE-NOTICE.md"
+  install -Dm0644 "${_src}/THIRD_PARTY_NOTICES.md" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.md"
+}

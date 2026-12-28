@@ -1,0 +1,114 @@
+#!/sbin/openrc-run
+# OpenRC service script for cortexd (Alpine, Gentoo, Artix, ...).
+#
+# PREVIEW: non-systemd support is not yet certified. This script mirrors the hardening rules of
+# cortexd.service as far as OpenRC allows, but it has not been through the release test matrix.
+# Report problems at https://github.com/kitdev-ai/cortexos-releases
+#
+# Rules carried over from cortexd.service:
+#  * cortexd must run in the host mount namespace (no private /tmp, no read-only /usr): it mounts
+#    CortexFS on /cortex and workspace overlays that must be visible to every process.
+#  * No low file-size ulimit on cortexd: SQLite WAL/checkpoint writes would get SIGXFSZ.
+#  * No seccomp filter that blocks openat2(2): the path jails depend on it.
+#  * cortexd expects a cgroup v2 subtree it may manage (systemd: Delegate=yes). The cgroup setup
+#    below is BEST-EFFORT until non-systemd support lands; run `cortex doctor` after start and
+#    check its cgroup and openat2 lines.
+#
+# Configuration: /etc/cortexos/config.toml and /etc/cortexos/policy.toml.
+# Socket access for non-root users: usermod -aG cortex <user>
+
+# The variables below are read by openrc-run / supervise-daemon.
+# shellcheck disable=SC2034
+name="cortexd"
+# shellcheck disable=SC2034
+description="CortexOS substrate daemon (/cortex)"
+# shellcheck disable=SC2034
+supervisor="supervise-daemon"
+# shellcheck disable=SC2034
+command="/usr/bin/cortexd"
+# shellcheck disable=SC2034
+command_args="--config /etc/cortexos/config.toml"
+# shellcheck disable=SC2034
+command_user="root:root"
+# shellcheck disable=SC2034
+pidfile="/run/${RC_SVCNAME}.pid"
+# shellcheck disable=SC2034
+umask="0077"
+# shellcheck disable=SC2034
+output_log="/var/log/cortexos/cortexd.log"
+# shellcheck disable=SC2034
+error_log="/var/log/cortexos/cortexd.log"
+# shellcheck disable=SC2034
+respawn_delay=2
+# shellcheck disable=SC2034
+respawn_max=5
+# shellcheck disable=SC2034
+respawn_period=60
+# SIGTERM first, like KillSignal=SIGTERM / TimeoutStopSec=30 in the systemd unit.
+# shellcheck disable=SC2034
+retry="TERM/30/KILL/5"
+# Same limits as LimitNOFILE=1048576 / LimitMEMLOCK=infinity. No -f (file size) limit.
+# shellcheck disable=SC2034
+rc_ulimit="-n 1048576 -l unlimited"
+export RUST_LOG="${RUST_LOG:-info}"
+
+CORTEX_CGROUP="/sys/fs/cgroup/cortexos"
+# Workspace sandboxes live under the delegated subtree this script creates (the packaged config
+# default is the systemd path cortexos.slice/cortexd.service/sandboxes).
+export CORTEX_SANDBOX_CGROUP_PARENT_DIR="${CORTEX_CGROUP}/sandboxes"
+
+depend() {
+	need localmount
+	after modules
+}
+
+# Best-effort cgroup v2 preparation. Creates /sys/fs/cgroup/cortexos with a supervisor/ leaf for
+# the daemon, mirroring cortexos.slice/cortexd.service/supervisor under systemd. Failures only
+# warn: OpenRC's own cgroup handling (rc_cgroup_mode) or a hybrid/v1 hierarchy may prevent it.
+_cortexos_cgroup_setup() {
+	if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
+		ewarn "cgroup v2 unified hierarchy not mounted at /sys/fs/cgroup; cortexd may fail closed"
+		return 0
+	fi
+	for _c in memory pids io cpu; do
+		echo "+${_c}" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null \
+			|| ewarn "could not enable +${_c} in the root cgroup (best-effort)"
+	done
+	if ! mkdir -p "${CORTEX_CGROUP}/supervisor" 2>/dev/null; then
+		ewarn "could not create ${CORTEX_CGROUP} (best-effort)"
+		return 0
+	fi
+	for _c in memory pids io cpu; do
+		echo "+${_c}" > "${CORTEX_CGROUP}/cgroup.subtree_control" 2>/dev/null \
+			|| ewarn "could not enable +${_c} in ${CORTEX_CGROUP} (best-effort)"
+	done
+	# supervise-daemon and cortexd are forked from this shell and inherit its cgroup.
+	echo $$ > "${CORTEX_CGROUP}/supervisor/cgroup.procs" 2>/dev/null \
+		|| ewarn "could not move the service into ${CORTEX_CGROUP}/supervisor (best-effort)"
+	return 0
+}
+
+start_pre() {
+	checkpath --directory --owner root:root --mode 0700 /var/lib/cortexos || return 1
+	checkpath --directory --owner root:root --mode 0700 /var/lib/cortexos/backups || return 1
+	checkpath --directory --owner root:root --mode 0700 /var/log/cortexos || return 1
+	checkpath --directory --owner root:root --mode 0711 /run/cortexos || return 1
+	if ! getent group cortex >/dev/null 2>&1; then
+		ewarn "group 'cortex' does not exist; non-root users cannot use user.sock (addgroup -S cortex / groupadd --system cortex)"
+	fi
+	if [ ! -r /etc/cortexos/config.toml ]; then
+		eerror "/etc/cortexos/config.toml is missing (copy /usr/share/cortexos/config.default.toml)"
+		return 1
+	fi
+	# Clear a stale CortexFS mount left by a crash (same as ExecStartPre= in the systemd unit).
+	# This runs BEFORE anything touches /cortex: a wedged stale FUSE mount would hang checkpath.
+	/usr/bin/cortexd recover-mounts --mountpoint /cortex || return 1
+	# /cortex is a plain directory; cortexd mounts CortexFS on it with mount(2).
+	[ -d /cortex ] || checkpath --directory --owner root:root --mode 0755 /cortex || return 1
+	_cortexos_cgroup_setup
+}
+
+stop_post() {
+	# Same as ExecStopPost= in the systemd unit: unmount /cortex, keep workspace overlays.
+	/usr/bin/cortexd recover-mounts --mountpoint /cortex --workspaces=keep || true
+}

@@ -1,0 +1,9 @@
+# systemd.preset(5) for CortexOS.
+#
+# cortexd is a root daemon that mounts /cortex and loads eBPF programs, so it is never enabled
+# implicitly by a package install: this vendor preset says `disable`, and `systemctl preset`
+# (run by the rpm post-install script on first install) leaves the unit disabled. Enable it
+# explicitly with `systemctl enable --now cortexd.service`. A distribution spin or an
+# administrator may override this with a lower-numbered preset containing
+# `enable cortexd.service` (for example /etc/systemd/system-preset/50-cortexos.preset).
+disable cortexd.service

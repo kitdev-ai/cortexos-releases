@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/kitdev-ai/cortexos-releases/security/advisories/new
+    about: Please report security issues privately, never in a public issue.
+  - name: Installation guide
+    url: https://github.com/kitdev-ai/cortexos-releases/blob/main/docs/install.md
+    about: Step-by-step installation, upgrade, rollback and uninstall instructions for each distribution.
+  - name: Compatibility matrix
+    url: https://github.com/kitdev-ai/cortexos-releases/blob/main/docs/compatibility.md
+    about: Kernel, distribution and init-system support, and how to read `cortex doctor --json`.

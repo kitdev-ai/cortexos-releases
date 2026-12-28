@@ -1,0 +1,10 @@
+#!/bin/sh
+# runit finish script for cortexd.
+#
+# PREVIEW: non-systemd support is not yet certified.
+#
+# Same as ExecStopPost= in the systemd unit: unmount a leftover CortexFS on /cortex and keep
+# workspace overlays. runit restarts `run` after this returns unless the service is down.
+exec 2>&1
+/usr/bin/cortexd recover-mounts --mountpoint /cortex --workspaces=keep || true
+exit 0

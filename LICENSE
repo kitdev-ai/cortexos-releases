@@ -1,0 +1,105 @@
+CortexOS Evaluation and Binary Distribution License (Preview Release)
+
+This license governs the CortexOS preview releases published at
+https://github.com/kitdev-ai/cortexos-releases. It permits evaluation and internal use of the
+binaries and redistribution of the unmodified official release files, as set out below. Licensor
+may publish revised terms with a later release; the terms that accompany a release apply to that
+release.
+
+Copyright (c) 2026 Kitdev AI and the CortexOS contributors. All rights reserved.
+
+1. Scope
+
+1.1 "Software" means the CortexOS userspace programs distributed in binary form, including the
+    `cortexd` daemon, the `cortex` command-line tool, the `cortex-hook-emit` helper, the web
+    dashboard served by `cortexd`, and the accompanying configuration files, service definitions,
+    packaging files and documentation, in each case as provided by Kitdev AI ("Licensor").
+
+1.2 Excluded components. The following are NOT licensed under this Agreement:
+
+    (a) The kernel eBPF object embedded in `cortexd`, and its corresponding source files. That
+        object is licensed under "GPL-2.0-only OR BSD-2-Clause" (it declares the BPF license
+        string "Dual BSD/GPL"). See BPF-SOURCE-NOTICE.md for the license terms and where to
+        obtain the complete corresponding source code.
+
+    (b) Third-party software included in or linked into the Software. Each third-party
+        component is licensed under its own terms, reproduced in THIRD_PARTY_NOTICES.md. Nothing
+        in this Agreement restricts any right you have under those licenses.
+
+2. License grant
+
+    Subject to your compliance with this Agreement, Licensor grants you a limited,
+    non-exclusive, non-transferable, non-sublicensable, revocable license to:
+
+    (a) download, install and run the Software in object-code form on systems you own or
+        control, for evaluation and for your internal business or personal purposes; and
+
+    (b) redistribute exact, unmodified copies of the official release archives, packages and
+        checksum/signature files exactly as published by Licensor at
+        https://github.com/kitdev-ai/cortexos-releases, provided that this Agreement,
+        BPF-SOURCE-NOTICE.md and THIRD_PARTY_NOTICES.md accompany every copy and that you do not
+        charge a fee for the Software itself. Operating-system distributions and package
+        repositories may repackage the official binaries without modification on the same terms.
+
+3. Restrictions
+
+    Except as expressly permitted in Section 2, or to the extent applicable law expressly
+    permits despite this limitation, you must not:
+
+    (a) modify, translate or create derivative works of the Software;
+    (b) reverse engineer, decompile or disassemble the Software, except to the extent that
+        applicable law (including any law permitting reverse engineering for interoperability)
+        expressly permits it, and then only to that extent;
+    (c) remove, alter or obscure any copyright, license or attribution notice;
+    (d) rent, lease, sell, sublicense or offer the Software as a hosted or managed service to
+        third parties; or
+    (e) use the Software to build a competing product by copying its non-public interfaces or
+        behavior.
+
+    These restrictions do not apply to the components excluded in Section 1.2, which you may
+    use, modify and redistribute under their own licenses.
+
+4. Ownership
+
+    The Software is licensed, not sold. Licensor and its licensors retain all right, title and
+    interest in the Software, including all intellectual property rights. No rights are granted
+    except those expressly stated. "CortexOS" and associated names and logos are trademarks of
+    Licensor; this Agreement grants no trademark rights.
+
+5. Feedback
+
+    If you provide suggestions or feedback, Licensor may use them without obligation to you.
+
+6. Privacy
+
+    The Software runs locally. It does not send telemetry to Licensor. It contacts network
+    services only as configured by you (for example, a local language-model endpoint).
+
+7. Termination
+
+    This Agreement terminates automatically if you breach it. On termination you must stop
+    using the Software and delete all copies. Sections 3 through 10 survive termination.
+
+8. Disclaimer of warranty
+
+    THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS,
+    IMPLIED OR STATUTORY, INCLUDING ANY WARRANTY OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+    PURPOSE, TITLE OR NON-INFRINGEMENT. THE SOFTWARE RUNS WITH ELEVATED PRIVILEGES AND INTERACTS
+    WITH THE OPERATING-SYSTEM KERNEL; YOU ARE RESPONSIBLE FOR EVALUATING ITS SUITABILITY AND FOR
+    BACKING UP YOUR DATA.
+
+9. Limitation of liability
+
+    TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT WILL LICENSOR OR ITS CONTRIBUTORS BE
+    LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR PUNITIVE DAMAGES, OR FOR ANY
+    LOSS OF DATA, PROFITS OR BUSINESS, ARISING OUT OF OR RELATED TO THE SOFTWARE, HOWEVER CAUSED
+    AND UNDER ANY THEORY OF LIABILITY, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+    LICENSOR'S TOTAL LIABILITY WILL NOT EXCEED THE AMOUNT YOU PAID FOR THE SOFTWARE (IF ANY).
+
+10. General
+
+    This Agreement is the entire agreement between you and Licensor regarding the Software. If a
+    provision is held unenforceable, the remainder stays in effect. Export laws and regulations
+    that apply to the Software are your responsibility.
+
+SPDX-License-Identifier: LicenseRef-CortexOS-Proprietary

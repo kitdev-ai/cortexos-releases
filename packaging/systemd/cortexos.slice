@@ -1,0 +1,24 @@
+# cortexos.slice
+#
+# CortexOS V3. The slice bounds cortexd *and* every workspace it spawns:
+#
+#   cortexos.slice/                       MemoryMax=28G  TasksMax=20480
+#     cortexd.service/                    MemoryMax=27G  TasksMax=20000  (Delegate=yes)
+#       supervisor/   cortexd             (DelegateSubgroup=supervisor)
+#       exec/<id>/    `cortex exec` leaves
+#       sandboxes/    workspaces          memory.max = min(24G, 0.4 x MemAvailable)
+#
+# These are shipped defaults sized for a large workstation. Leave headroom for other services on
+# the host (for example local LLM servers). Operators may override them with a drop-in
+# (`systemctl edit cortexos.slice`); keep the slice limit above cortexd.service's MemoryMax.
+[Unit]
+Description=CortexOS (daemon + workspaces)
+Documentation=https://github.com/kitdev-ai/cortexos-releases
+
+[Slice]
+MemoryAccounting=yes
+IOAccounting=yes
+CPUAccounting=yes
+TasksAccounting=yes
+MemoryMax=28G
+TasksMax=20480

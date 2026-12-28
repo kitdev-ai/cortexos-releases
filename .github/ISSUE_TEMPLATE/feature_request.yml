@@ -1,0 +1,46 @@
+name: Feature or distribution request
+description: Suggest an improvement, or ask for support of a distribution, kernel or init system.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        CortexOS is a local memory, telemetry and reversible-workspace layer that runs underneath the coding agents you already use.
+        It observes and remembers; it does not schedule, message or drive agents. Requests that fit that scope are the most likely to land.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Request type
+      options:
+        - new feature
+        - improvement to an existing feature
+        - distribution / kernel / init support
+        - agent or tool integration
+        - documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation and what you are trying to do. Concrete examples help most.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: For example a new `/cortex` file, CLI flag, dashboard view or packaging format.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: textarea
+    id: host
+    attributes:
+      label: Host details (for distribution / kernel requests)
+      description: |
+        Paste the output of:
+        `. /etc/os-release; echo "$PRETTY_NAME"; uname -rm; systemctl --version | head -n 1; ls /sys/kernel/btf/vmlinux; cat /sys/kernel/security/lockdown`
+        and, if CortexOS is installed, `cortex doctor --json`.
+      render: text

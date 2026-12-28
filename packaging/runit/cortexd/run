@@ -1,0 +1,77 @@
+#!/bin/sh
+# runit run script for cortexd (Void Linux, Artix, ...).
+#
+# PREVIEW: non-systemd support is not yet certified. This script mirrors the hardening rules of
+# cortexd.service as far as runit allows, but it has not been through the release test matrix.
+# Report problems at https://github.com/kitdev-ai/cortexos-releases
+#
+# Rules carried over from cortexd.service:
+#  * cortexd must run in the host mount namespace: it mounts CortexFS on /cortex and workspace
+#    overlays that must be visible to every process. Do not wrap it in unshare/chroot.
+#  * No low file-size ulimit (ulimit -f): SQLite WAL/checkpoint writes would get SIGXFSZ.
+#  * No seccomp filter that blocks openat2(2): the path jails depend on it.
+#  * The cgroup v2 setup below is BEST-EFFORT until non-systemd support lands; run
+#    `cortex doctor` after start and check its cgroup and openat2 lines.
+exec 2>&1
+
+CORTEX_CGROUP=/sys/fs/cgroup/cortexos
+
+prepare_dir() {
+	# prepare_dir <path> <mode>
+	mkdir -p "$1" || exit 1
+	chown root:root "$1" || exit 1
+	chmod "$2" "$1" || exit 1
+}
+
+prepare_dir /var/lib/cortexos 0700
+prepare_dir /var/lib/cortexos/backups 0700
+prepare_dir /var/log/cortexos 0700
+prepare_dir /run/cortexos 0711
+
+if [ ! -r /etc/cortexos/config.toml ]; then
+	echo "cortexd: /etc/cortexos/config.toml is missing (copy /usr/share/cortexos/config.default.toml)"
+	exit 1
+fi
+
+# Clear a stale CortexFS mount left by a crash (ExecStartPre= in the systemd unit).
+# This runs BEFORE anything touches /cortex: a wedged stale FUSE mount would hang chown/chmod/stat.
+/usr/bin/cortexd recover-mounts --mountpoint /cortex || exit 1
+# /cortex is a plain directory; cortexd mounts CortexFS on it with mount(2).
+[ -d /cortex ] || prepare_dir /cortex 0755
+
+# Best-effort cgroup v2 preparation (cortexos.slice/cortexd.service/supervisor under systemd).
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+	for c in memory pids io cpu; do
+		echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null \
+			|| echo "cortexd: could not enable +$c in the root cgroup (best-effort)"
+	done
+	if mkdir -p "$CORTEX_CGROUP/supervisor" 2>/dev/null; then
+		for c in memory pids io cpu; do
+			echo "+$c" > "$CORTEX_CGROUP/cgroup.subtree_control" 2>/dev/null \
+				|| echo "cortexd: could not enable +$c in $CORTEX_CGROUP (best-effort)"
+		done
+		echo $$ > "$CORTEX_CGROUP/supervisor/cgroup.procs" 2>/dev/null \
+			|| echo "cortexd: could not join $CORTEX_CGROUP/supervisor (best-effort)"
+	else
+		echo "cortexd: could not create $CORTEX_CGROUP (best-effort)"
+	fi
+else
+	echo "cortexd: cgroup v2 unified hierarchy not mounted at /sys/fs/cgroup; cortexd may fail closed"
+fi
+
+# Same limits as LimitNOFILE=1048576 / LimitMEMLOCK=infinity / UMask=0077.
+# dash, busybox ash and bash all implement ulimit -n/-l.
+# shellcheck disable=SC3045
+ulimit -n 1048576 2>/dev/null || echo "cortexd: could not raise the open-file limit"
+# shellcheck disable=SC3045
+ulimit -l unlimited 2>/dev/null || echo "cortexd: could not raise the memlock limit"
+umask 0077
+cd / || exit 1
+
+RUST_LOG="${RUST_LOG:-info}"
+export RUST_LOG
+# Workspace sandboxes live under the delegated subtree prepared above (the packaged config default
+# is the systemd path cortexos.slice/cortexd.service/sandboxes).
+CORTEX_SANDBOX_CGROUP_PARENT_DIR="$CORTEX_CGROUP/sandboxes"
+export CORTEX_SANDBOX_CGROUP_PARENT_DIR
+exec /usr/bin/cortexd --config /etc/cortexos/config.toml
