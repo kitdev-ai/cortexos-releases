@@ -18,9 +18,11 @@
 #     against SHA256SUMS;
 #   * extracts the tarball into /opt/cortexos/versions/<version>, smoke-tests it and switches the
 #     /opt/cortexos/current symlink atomically (the old target becomes /opt/cortexos/previous);
-#   * links /usr/local/bin/{cortexd,cortex,cortex-hook-emit}, installs the `cortex` group, the
-#     state directories, /etc/cortexos/{config.toml,policy.toml} (only when absent) and the
-#     cortexd.service / cortexos.slice units in /etc/systemd/system;
+#   * links /usr/local/bin/{cortexd,cortex,cortex-hook-emit,cortex-agent}, installs the groups `cortex`
+#     and `cortex-agent-ipc`, the users `cortex-agent` and `cortex-probe`, the state directories,
+#     /etc/cortexos/{config.toml,policy.toml,alerts.toml,agent/agent.toml} (only when absent), the
+#     agent's skills in /usr/share/cortexos/skills and the cortexd.service / cortex-agent.service /
+#     cortexos.slice units in /etc/systemd/system (cortex-agent is never enabled or started);
 #   * starts or restarts cortexd and waits up to 60 s for it to become healthy; on failure it
 #     switches back to the previous version (and restores the database backup it took).
 #
@@ -62,6 +64,14 @@ init_globals() {
     CONFIG_DIR="/etc/cortexos"
     CONFIG_FILE="/etc/cortexos/config.toml"
     POLICY_FILE="/etc/cortexos/policy.toml"
+    ALERTS_FILE="/etc/cortexos/alerts.toml"
+    AGENT_CONFIG_DIR="/etc/cortexos/agent"
+    AGENT_FILE="/etc/cortexos/agent/agent.toml"
+    AGENT_STATE_DIR="/var/lib/cortex-agent"
+    SKILLS_DIR="/usr/share/cortexos/skills"
+    AGENT_USER="cortex-agent"
+    AGENT_IPC_GROUP="cortex-agent-ipc"
+    PROBE_USER="cortex-probe"
     UNIT_DIR="/etc/systemd/system"
     STATE_DIR="/var/lib/cortexos"
     BACKUP_DIR="/var/lib/cortexos/backups"
@@ -75,7 +85,7 @@ init_globals() {
     TMPFILES_DEST="/etc/tmpfiles.d/cortexos.conf"
     CORTEX_GROUP="cortex"
     HEALTH_URL="http://127.0.0.1:9470/api/v1/health"
-    BINARIES="cortexd cortex cortex-hook-emit"
+    BINARIES="cortexd cortex cortex-hook-emit cortex-agent"
     SIGN_NAMESPACE="cortexos-release"
     MIN_GLIBC="2.28"
     MIN_SYSTEMD=245
@@ -125,6 +135,7 @@ init_globals() {
     BACKUP_TAKEN=""
     OLD_CURRENT_TARGET=""
     OLD_PREVIOUS_TARGET=""
+    DB_ASIDE=""
 }
 
 # Armored OpenPGP public key for sqv / gpgv. PLACEHOLDER until the release pipeline embeds it.
@@ -255,9 +266,9 @@ Install / upgrade:
   --offline <tarball>         Install from a local cortexos-<v>-linux-<arch>.tar.zst. SHA256SUMS
                               and its signature(s) must sit next to it, or use --sums
   --sums <file>               SHA256SUMS for --offline (signatures are read next to this file)
-  --live-llm                  Enable the optional local LLM features ([cognitive] enabled = true)
-                              in a fresh config. Detection is a read-only GET to 127.0.0.1:8000
-                              and 127.0.0.1:11434 (2 s timeout); nothing is started or pulled
+  --live-llm                  Enable CPU Ollama embeddings ([cognitive] enabled = true) in a fresh
+                              config. Detection is a read-only GET to 127.0.0.1:11434 (2 s
+                              timeout); nothing is started or pulled
   --yes                       Non-interactive: answer yes to every question
   --dry-run                   Print every check, URL and command; change nothing, download nothing
 
@@ -742,11 +753,6 @@ probe_loopback() {
 
 detect_llm() {
     [ "$LIVE_LLM" -eq 1 ] || return 0
-    if probe_loopback "http://127.0.0.1:8000/v1/models"; then
-        row ok llm "OpenAI-compatible server answers on 127.0.0.1:8000"
-    else
-        row warn llm "nothing answers on 127.0.0.1:8000/v1/models (LLM features stay idle until it does)"
-    fi
     if probe_loopback "http://127.0.0.1:11434/api/tags"; then
         row ok embeddings "Ollama answers on 127.0.0.1:11434"
     else
@@ -1128,6 +1134,8 @@ install_bin_links() {
         fi
         if [ "$DRY_RUN" -eq 1 ] || [ -e "$CURRENT_LINK/bin/$b" ]; then
             swap_link "$CURRENT_LINK/bin/$b" "$BINDIR/$b"
+        elif [ -L "$BINDIR/$b" ]; then
+            rm -f -- "$BINDIR/$b"    # after a switch back to a release without this binary
         fi
     done
 }
@@ -1135,9 +1143,11 @@ install_bin_links() {
 render_units() {
     # render_units <version dir>
     local tpl="$1/share/cortexos/systemd/cortexd.service.in" slice="$1/share/cortexos/systemd/cortexos.slice"
+    local agent="$1/share/cortexos/systemd/cortex-agent.service.in"
     run mkdir -p -- "$UNIT_DIR"
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '[dry-run] render %s with @BINDIR@=%s -> %s\n' "$tpl" "$BINDIR" "$UNIT_DIR/cortexd.service"
+        printf '[dry-run] render %s with @BINDIR@=%s -> %s\n' "$agent" "$BINDIR" "$UNIT_DIR/cortex-agent.service"
         run install -m 0644 "$slice" "$UNIT_DIR/cortexos.slice"
         return 0
     fi
@@ -1147,35 +1157,88 @@ render_units() {
     if grep -q '@[A-Z]*@' "$UNIT_DIR/cortexd.service"; then
         die "unrendered placeholder left in $UNIT_DIR/cortexd.service"
     fi
+    # Releases before 4.0.0 have no agent.
+    if [ -f "$agent" ]; then
+        sed "s|@BINDIR@|$BINDIR|g" "$agent" | write_file "$UNIT_DIR/cortex-agent.service" 0644
+    elif [ -f "$UNIT_DIR/cortex-agent.service" ]; then
+        systemctl disable --now cortex-agent.service 2>/dev/null || true
+        rm -f -- "$UNIT_DIR/cortex-agent.service"
+    fi
     run install -m 0644 -o root -g root "$slice" "$UNIT_DIR/cortexos.slice"
 }
 
 group_exists() {
+    # group_exists [name]
     if have getent; then
-        getent group "$CORTEX_GROUP" >/dev/null 2>&1
+        getent group "${1:-$CORTEX_GROUP}" >/dev/null 2>&1
     else
-        grep -q "^${CORTEX_GROUP}:" /etc/group 2>/dev/null
+        grep -q "^${1:-$CORTEX_GROUP}:" /etc/group 2>/dev/null
+    fi
+}
+
+user_exists() {
+    if have getent; then
+        getent passwd "$1" >/dev/null 2>&1
+    else
+        grep -q "^$1:" /etc/passwd 2>/dev/null
+    fi
+}
+
+accounts_exist() {
+    group_exists && group_exists "$AGENT_IPC_GROUP" && user_exists "$AGENT_USER" && user_exists "$PROBE_USER"
+}
+
+add_group() {
+    if group_exists "$1"; then
+        return 0
+    elif have groupadd; then
+        run groupadd --system "$1"
+    elif have addgroup; then
+        run addgroup -S "$1"
+    else
+        die "cannot create group '$1' (no systemd-sysusers, groupadd or addgroup)"
+    fi
+}
+
+# add_user <name> [extra group]: no login, no home, a group of its own.
+add_user() {
+    local shell=/usr/sbin/nologin
+    [ -x "$shell" ] || shell=/sbin/nologin
+    if user_exists "$1"; then
+        :
+    elif have useradd; then
+        run useradd --system --user-group --no-create-home --home-dir /nonexistent --shell "$shell" "$1"
+    elif have adduser; then
+        add_group "$1"
+        run adduser -S -D -H -h /nonexistent -s "$shell" -G "$1" "$1"
+    else
+        die "cannot create user '$1' (no systemd-sysusers, useradd or adduser)"
+    fi
+    if [ -n "${2:-}" ]; then
+        if have usermod; then run usermod -aG "$2" "$1"; elif have addgroup; then run addgroup "$1" "$2"; fi
     fi
 }
 
 install_group() {
     local conf="$1/share/cortexos/sysusers.d/cortexos.conf"
-    section "Group '$CORTEX_GROUP'"
+    section "Groups '$CORTEX_GROUP', '$AGENT_IPC_GROUP'; users '$AGENT_USER', '$PROBE_USER'"
     if [ "$DRY_RUN" -eq 1 ] || [ -f "$conf" ]; then
         run mkdir -p -- /etc/sysusers.d
         run install -m 0644 "$conf" "$SYSUSERS_DEST"
     fi
-    if group_exists; then
-        log "group '$CORTEX_GROUP' already exists"
-    elif have systemd-sysusers && { [ "$DRY_RUN" -eq 1 ] || [ -f "$SYSUSERS_DEST" ]; }; then
-        run systemd-sysusers "$SYSUSERS_DEST"
-    elif have groupadd; then
-        run groupadd --system "$CORTEX_GROUP"
-    elif have addgroup; then
-        run addgroup -S "$CORTEX_GROUP"
-    else
-        die "cannot create group '$CORTEX_GROUP' (no systemd-sysusers, groupadd or addgroup)"
+    if accounts_exist; then
+        log "the groups and users already exist"
+        return 0
     fi
+    if have systemd-sysusers && { [ "$DRY_RUN" -eq 1 ] || [ -f "$SYSUSERS_DEST" ]; }; then
+        run systemd-sysusers "$SYSUSERS_DEST"
+        [ "$DRY_RUN" -eq 1 ] || accounts_exist || warn "systemd-sysusers did not create everything; creating the rest"
+    fi
+    if [ "$DRY_RUN" -eq 1 ] && have systemd-sysusers; then return 0; fi
+    add_group "$CORTEX_GROUP"
+    add_group "$AGENT_IPC_GROUP"
+    add_user "$AGENT_USER" "$AGENT_IPC_GROUP"
+    add_user "$PROBE_USER"
 }
 
 install_dirs() {
@@ -1188,7 +1251,11 @@ install_dirs() {
     # systemd-tmpfiles would also chmod $MOUNTPOINT; never touch a mounted /cortex, so the
     # directories are created explicitly here and the tmpfiles entry only matters at boot.
     run install -d -m 0700 -o root -g root "$STATE_DIR" "$BACKUP_DIR" "$LOG_DIR"
-    run install -d -m 0711 -o root -g root "$RUNTIME_DIR"
+    run install -d -m 0750 -o root -g root "$STATE_DIR/programs"
+    run install -d -m 0700 -o root -g root "$STATE_DIR/rollbacks"
+    run install -d -m 0750 -o "$AGENT_USER" -g "$AGENT_USER" "$AGENT_STATE_DIR"
+    run install -d -m 0711 -o root -g root "$RUNTIME_DIR" "$RUNTIME_DIR/programs" "$RUNTIME_DIR/tips"
+    run install -d -m 0750 -o root -g "$AGENT_IPC_GROUP" "$RUNTIME_DIR/agent"
     if cortexfs_mounted; then
         log "$MOUNTPOINT is a live CortexFS mount; leaving it untouched"
     elif is_mountpoint "$MOUNTPOINT"; then
@@ -1196,6 +1263,14 @@ install_dirs() {
     else
         run install -d -m 0755 -o root -g root "$MOUNTPOINT"
     fi
+}
+
+# The human who runs sudo, for [agent] owner_uid. Empty in a plain root login.
+agent_owner() {
+    case "${SUDO_UID:-}" in
+        "" | 0* | *[!0-9]*) ;;
+        *) printf '%s' "$SUDO_UID" ;;
+    esac
 }
 
 install_config() {
@@ -1214,8 +1289,9 @@ install_config() {
         else
             [ -f "$src" ] || die "release is missing $src"
             sed "s|^policy_path *=.*|policy_path = \"$POLICY_FILE\"|" "$src" |
-                awk -v live="$LIVE_LLM" '
+                awk -v live="$LIVE_LLM" -v owner="$(agent_owner)" '
                     /^\[/ { incog = ($0 == "[cognitive]") }
+                    owner != "" && /^# owner_uid = / { print "owner_uid = " owner; next }
                     incog && live == "1" && /^enabled *=/ { print "enabled = true"; next }
                     { print }' |
                 write_file "$CONFIG_FILE" 0644
@@ -1230,6 +1306,44 @@ install_config() {
         fi
         run install -m 0644 -o root -g root "$psrc" "$POLICY_FILE"
     fi
+    install_agent_config "$1"
+}
+
+# install_secret_file <src> <dest> <mode> <group>: a template without values. An existing file keeps its
+# text; owner and mode are set again, because it may hold keys by now.
+install_secret_file() {
+    if [ -L "$2" ]; then
+        die "$2 is a symlink; refusing to use it for secrets"
+    elif [ -e "$2" ]; then
+        log "keeping existing $2 (never overwritten)"
+        run chown "root:$4" "$2"
+        run chmod "$3" "$2"
+    else
+        run install -m "$3" -o root -g "$4" "$1" "$2"
+    fi
+}
+
+install_agent_config() {
+    local share="$1/share/cortexos" f
+    # Releases before 4.0.0 have no agent.
+    if [ "$DRY_RUN" -eq 0 ] && [ ! -f "$share/agent.default.toml" ]; then return 0; fi
+    run install -d -m 0750 -o root -g "$AGENT_USER" "$AGENT_CONFIG_DIR" "$AGENT_CONFIG_DIR/skills"
+    install_secret_file "$share/agent.default.toml" "$AGENT_FILE" 0640 "$AGENT_USER"
+    install_secret_file "$share/alerts.default.toml" "$ALERTS_FILE" 0600 root
+    # The shipped skills. The operator's own are in /etc/cortexos/agent/skills and win.
+    run install -d -m 0755 -o root -g root /usr/share/cortexos "$SKILLS_DIR"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] install -m 0644 -o root -g root %s/skills/*.md %s/\n' "$share" "$SKILLS_DIR"
+        return 0
+    fi
+    for f in "$SKILLS_DIR"/*.md; do
+        if [ -f "$f" ] && [ ! -f "$share/skills/${f##*/}" ]; then rm -f -- "$f"; fi
+    done
+    for f in "$share"/skills/*.md; do
+        [ -f "$f" ] || die "release is missing its skills"
+        install -m 0644 -o root -g root "$f" "$SKILLS_DIR/${f##*/}"
+    done
+    log "installed the skills in $SKILLS_DIR"
 }
 
 fuse_enabled() {
@@ -1292,37 +1406,69 @@ backup_db() {
     fi
     if service_active; then
         if "$BINDIR/cortex" --config "$CONFIG_FILE" --socket "$CONTROL_SOCKET" daemon backup --dest "$dest"; then
-            BACKUP_TAKEN="$dest"
-        elif [ "$YES" -eq 1 ]; then
-            warn "cortex daemon backup failed; continuing WITHOUT a database backup (--yes)"
-            return 0
+            :
         else
-            die "cortex daemon backup failed; refusing to upgrade without a backup (re-run with --yes to continue without one)"
+            die "cortex daemon backup failed; refusing to upgrade without a backup (it answers only a human operator: run this from your own terminal; an older $dest must be moved away first)"
         fi
     else
         # Daemon stopped: a cold copy of the database family is consistent.
-        cp -p -- "$DB_FILE" "$dest"
-        [ -e "$DB_FILE-wal" ] && cp -p -- "$DB_FILE-wal" "$dest-wal"
-        BACKUP_TAKEN="$dest"
+        rm -f -- "$dest-wal"
+        cp -p -- "$DB_FILE" "$dest" || die "cannot copy $DB_FILE; refusing to upgrade without a backup"
+        if [ -e "$DB_FILE-wal" ]; then
+            cp -p -- "$DB_FILE-wal" "$dest-wal" || die "cannot copy $DB_FILE-wal; refusing to upgrade without a backup"
+        fi
     fi
+    [ -n "$(db_schema "$dest")" ] || die "the backup $dest is not a database; refusing to upgrade without a backup"
+    BACKUP_TAKEN="$dest"
     log "database backup: $BACKUP_TAKEN"
 }
 
-restore_db() {
-    local ts
-    [ -n "$BACKUP_TAKEN" ] && [ -f "$BACKUP_TAKEN" ] || return 0
-    ts="$(date +%s)"
-    warn "restoring database from $BACKUP_TAKEN (failed database kept as $DB_FILE.failed-$ts)"
-    systemctl stop cortexd.service 2>/dev/null || true
+# db_schema <file>: `PRAGMA user_version` from the SQLite header (big-endian, offset 60); empty when
+# the file is not a database.
+db_schema() {
+    [ -f "$1" ] && [ "$(head -c 15 -- "$1" 2>/dev/null)" = "SQLite format 3" ] || return 0
+    od -An -tu1 -j60 -N4 -- "$1" 2>/dev/null |
+        awk 'NF == 4 { print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'
+}
+
+# move_db <from> <to>: the database with its WAL and shared memory.
+move_db() {
+    local s
     for s in "" -wal -shm; do
-        if [ -e "$DB_FILE$s" ]; then
-            mv -f -- "$DB_FILE$s" "$DB_FILE.failed-$ts$s"
+        if [ -e "$1$s" ]; then
+            mv -f -- "$1$s" "$2$s" || return 1
         fi
     done
-    cp -p -- "$BACKUP_TAKEN" "$DB_FILE"
+}
+
+# Puts BACKUP_TAKEN in place of the database; the replaced one stays at DB_ASIDE.
+restore_db() {
+    [ -n "$BACKUP_TAKEN" ] && [ -f "$BACKUP_TAKEN" ] || return 0
+    DB_ASIDE="$DB_FILE.replaced-$(date +%s)"
+    warn "restoring database from $BACKUP_TAKEN (the current database is kept as $DB_ASIDE)"
+    if service_active; then
+        systemctl stop cortexd.service || die "cortexd does not stop; not touching its database"
+    fi
+    # Complete first, then swap: a full disk must not leave the host without a database.
+    cp -p -- "$BACKUP_TAKEN" "$DB_FILE.restore" || {
+        rm -f -- "$DB_FILE.restore"
+        die "cannot copy $BACKUP_TAKEN; the database was not touched"
+    }
+    move_db "$DB_FILE" "$DB_ASIDE" || die "cannot move $DB_FILE aside"
+    mv -f -- "$DB_FILE.restore" "$DB_FILE"
     if [ -e "$BACKUP_TAKEN-wal" ]; then
         cp -p -- "$BACKUP_TAKEN-wal" "$DB_FILE-wal"
     fi
+}
+
+# Undoes restore_db after a rollback that did not work. The copy of the backup is dropped, the backup
+# itself is still there.
+unrestore_db() {
+    [ -n "$DB_ASIDE" ] && [ -e "$DB_ASIDE" ] || return 0
+    systemctl stop cortexd.service 2>/dev/null || true
+    rm -f -- "$DB_FILE" "$DB_FILE-wal" "$DB_FILE-shm"
+    move_db "$DB_ASIDE" "$DB_FILE" || die "cannot move $DB_ASIDE back to $DB_FILE"
+    DB_ASIDE=""
 }
 
 journal_hint() {
@@ -1401,6 +1547,15 @@ mode_uninstall() {
     confirm "Uninstall CortexOS$([ "$PURGE" -eq 1 ] && printf ' and delete all of its data')?" || die "aborted"
 
     if have systemctl; then
+        # Agent programs are units of their own and would outlive cortexd.
+        for d in "$UNIT_DIR"/cortex-prog-*.timer "$UNIT_DIR"/cortex-prog-*.service; do
+            [ -f "$d" ] || continue
+            run systemctl disable --now "${d##*/}" || true
+            [ "$PURGE" -eq 0 ] || run rm -f -- "$d"
+        done
+        if [ "$DRY_RUN" -eq 1 ] || [ -f "$UNIT_DIR/cortex-agent.service" ]; then
+            run systemctl disable --now cortex-agent.service || true
+        fi
         if [ "$DRY_RUN" -eq 1 ]; then
             run systemctl disable --now cortexd.service
         else
@@ -1425,7 +1580,7 @@ mode_uninstall() {
         fi
     fi
 
-    for d in "$UNIT_DIR/cortexd.service" "$UNIT_DIR/cortexos.slice" "$TMPFILES_DEST"; do
+    for d in "$UNIT_DIR/cortexd.service" "$UNIT_DIR/cortex-agent.service" "$UNIT_DIR/cortexos.slice" "$TMPFILES_DEST"; do
         if [ "$DRY_RUN" -eq 1 ] || [ -e "$d" ]; then
             run rm -f -- "$d"
         fi
@@ -1448,6 +1603,10 @@ mode_uninstall() {
     if [ "$DRY_RUN" -eq 1 ] || [ -e "$PREFIX_OPT" ]; then
         safe_rm_rf "$PREFIX_OPT"
     fi
+    if [ "$DRY_RUN" -eq 1 ] || [ -d "$SKILLS_DIR" ]; then
+        safe_rm_rf "$SKILLS_DIR"
+        [ "$DRY_RUN" -eq 1 ] || rmdir -- /usr/share/cortexos 2>/dev/null || true
+    fi
     # Never stat a mounted /cortex: check mountinfo first.
     if cortexfs_mounted || is_mountpoint "$MOUNTPOINT"; then
         warn "$MOUNTPOINT is still mounted; not removing it"
@@ -1458,28 +1617,50 @@ mode_uninstall() {
     fi
 
     if [ "$PURGE" -eq 1 ]; then
-        for d in "$CONFIG_DIR" "$STATE_DIR" "$LOG_DIR" "$RUNTIME_DIR" "$SYSUSERS_DEST"; do
+        for d in "$CONFIG_DIR" "$STATE_DIR" "$AGENT_STATE_DIR" "$LOG_DIR" "$RUNTIME_DIR" "$SYSUSERS_DEST"; do
             if [ "$DRY_RUN" -eq 1 ] || [ -e "$d" ]; then
                 safe_rm_rf "$d"
             fi
         done
-        if [ "$DRY_RUN" -eq 1 ] || group_exists; then
-            if have groupdel; then
-                run groupdel "$CORTEX_GROUP"
-            elif have delgroup; then
-                run delgroup "$CORTEX_GROUP"
-            else
-                warn "cannot delete group '$CORTEX_GROUP' (no groupdel/delgroup)"
+        for d in "$AGENT_USER" "$PROBE_USER"; do
+            if [ "$DRY_RUN" -eq 1 ] || user_exists "$d"; then
+                if have userdel; then run userdel "$d"; elif have deluser; then run deluser "$d"; else warn "cannot delete user '$d'"; fi
             fi
-        fi
+        done
+        for d in "$CORTEX_GROUP" "$AGENT_IPC_GROUP" "$AGENT_USER" "$PROBE_USER"; do
+            # userdel removes the group of the same name as well, where the distribution says so.
+            if { [ "$DRY_RUN" -eq 1 ] && [ "$d" != "$AGENT_USER" ] && [ "$d" != "$PROBE_USER" ]; } ||
+                { [ "$DRY_RUN" -eq 0 ] && group_exists "$d"; }; then
+                if have groupdel; then
+                    run groupdel "$d"
+                elif have delgroup; then
+                    run delgroup "$d"
+                else
+                    warn "cannot delete group '$d' (no groupdel/delgroup)"
+                fi
+            fi
+        done
         log "CortexOS removed, including configuration and data."
     else
         log "CortexOS removed. Kept $CONFIG_DIR and $STATE_DIR (use --purge to delete them and the '$CORTEX_GROUP' group)."
     fi
 }
 
+# Schema 6 came with 4.0.0; every release before it refuses such a database.
+# schema_fits <version> <schema>
+schema_fits() {
+    [ -z "$2" ] || [ "$2" -le 5 ] || ! ver_lt "$1" "4.0.0"
+}
+
+# An older version that cannot read the database would not start.
+require_readable_db() {
+    [ "$DRY_RUN" -eq 0 ] || return 0
+    schema_fits "$1" "$(db_schema "$DB_FILE")" ||
+        die "$1 cannot read the current database; use --rollback, which also restores the backup from before the upgrade. Nothing was changed"
+}
+
 mode_rollback() {
-    local cur prev cur_t prev_t
+    local cur prev cur_t prev_t pre have_s pre_s agent_on=0 agent_up=0
     require_root
     section "Rollback"
     cur="$(link_version "$CURRENT_LINK")"
@@ -1493,11 +1674,31 @@ mode_rollback() {
     fi
     detect_bindir >/dev/null
     log "current: ${cur:-none}, rolling back to: $prev"
-    if [ -n "$cur" ] && [ -e "$BACKUP_DIR/pre-$cur.db" ]; then
-        log "note: the database is NOT restored automatically. A pre-upgrade backup exists: $BACKUP_DIR/pre-$cur.db"
+    # A database that $prev cannot read is replaced by the backup of the upgrade, or nothing happens.
+    pre="$BACKUP_DIR/pre-$cur.db"
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] when %s cannot read the schema of %s: stop cortexd and restore %s (refuse without it)\n' "$prev" "$DB_FILE" "$pre"
+    else
+        have_s="$(db_schema "$DB_FILE")"
+        pre_s="$(db_schema "$pre")"
+        if [ -n "$pre_s" ] && [ "$pre_s" != "$have_s" ] && schema_fits "$prev" "$pre_s"; then
+            BACKUP_TAKEN="$pre"
+        elif ! schema_fits "$prev" "$have_s"; then
+            die "$prev cannot read the current database (schema $have_s), and there is no usable backup from before the upgrade at $pre; nothing was changed"
+        fi
+    fi
+    if [ -n "$BACKUP_TAKEN" ]; then
+        warn "$prev needs the database from before the upgrade (schema $pre_s instead of ${have_s:-none}): $pre"
+        warn "everything CortexOS recorded since then will be missing (the current database is kept next to it)"
+        confirm "Go back to $prev AND to the database from before the upgrade?" || die "aborted"
     fi
     restart_warning
     confirm "Switch cortexd from ${cur:-none} to $prev and restart it?" || die "aborted"
+    if [ "$DRY_RUN" -eq 0 ]; then
+        if systemctl is-enabled --quiet cortex-agent.service 2>/dev/null; then agent_on=1; fi
+        if systemctl is-active --quiet cortex-agent.service 2>/dev/null; then agent_up=1; fi
+    fi
+    restore_db
     cur_t="$VERSIONS_DIR/$cur"
     prev_t="$VERSIONS_DIR/$prev"
     swap_link "$prev_t" "$CURRENT_LINK"
@@ -1512,11 +1713,16 @@ mode_rollback() {
     fi
     warn "rollback target $prev is not healthy; switching back to ${cur:-none}"
     if [ -n "$cur" ]; then
+        unrestore_db
         swap_link "$cur_t" "$CURRENT_LINK"
         swap_link "$prev_t" "$PREVIOUS_LINK"
+        install_bin_links
         render_units "$cur_t"
         run systemctl daemon-reload
         run systemctl restart cortexd.service || true
+        # Going to a release without the agent removed its unit.
+        if [ "$agent_on" -eq 1 ]; then run systemctl enable cortex-agent.service || true; fi
+        if [ "$agent_up" -eq 1 ]; then run systemctl start cortex-agent.service || true; fi
     fi
     journal_hint
     exit 1
@@ -1738,6 +1944,7 @@ mode_install() {
         if ver_lt "$VERSION" "$cur"; then
             if [ "$VERSION_EXPLICIT" -eq 1 ] && [ "$YES" -eq 1 ]; then
                 warn "installing $VERSION, which is OLDER than the installed $cur (explicit --version with --yes)"
+                require_readable_db "$VERSION"
             else
                 die "refusing to install $VERSION over the newer $cur (downgrade needs an explicit --version <v> with --yes, or --rollback)"
             fi
@@ -1840,6 +2047,7 @@ mode_install() {
     fi
     if [ "$units_ok" -eq 1 ]; then
         run systemctl restart cortexd.service || true
+        restart_agent
     fi
 
     if [ "$units_ok" -eq 1 ] && healthcheck; then
@@ -1856,10 +2064,12 @@ mode_install() {
         else
             run rm -f -- "$PREVIOUS_LINK"
         fi
+        install_bin_links
         render_units "$OLD_CURRENT_TARGET"
         run systemctl daemon-reload
         restore_db
         run systemctl restart cortexd.service || true
+        restart_agent
         healthcheck || warn "the previous version is not healthy either"
     else
         warn "fresh install of $VERSION is not healthy (no previous version to switch back to)"
@@ -1868,14 +2078,25 @@ mode_install() {
     exit 1
 }
 
+# cortex-agent is opt-in: only one that runs already gets the new version.
+restart_agent() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] systemctl try-restart cortex-agent.service (only if it runs)\n'
+    elif systemctl is-active --quiet cortex-agent.service 2>/dev/null; then
+        systemctl try-restart cortex-agent.service || warn "cortex-agent.service did not restart"
+    fi
+}
+
 print_summary() {
     local who="${SUDO_USER:-<your-user>}"
     cat <<EOF
 
 CortexOS $VERSION $([ "$1" = "upgrade" ] && printf 'upgrade (from %s)' "$2" || printf 'install') $([ "$DRY_RUN" -eq 1 ] && printf 'plan (dry-run: nothing was changed)' || printf 'complete').
 
-  Binaries   $BINDIR/{cortexd,cortex,cortex-hook-emit} -> $CURRENT_LINK/bin
+  Binaries   $BINDIR/{cortexd,cortex,cortex-hook-emit,cortex-agent} -> $CURRENT_LINK/bin
   Config     $CONFIG_FILE, $POLICY_FILE (kept across upgrades)
+  Secrets    $AGENT_FILE (model provider), $ALERTS_FILE (notifications)
+  Skills     $SKILLS_DIR, your own in $AGENT_CONFIG_DIR/skills
   State      $STATE_DIR (database), backups in $BACKUP_DIR
   CortexFS   $MOUNTPOINT
   Dashboard  http://127.0.0.1:9470/  (read-only, loopback only)
@@ -1886,6 +2107,12 @@ Next steps:
   sudo usermod -aG $CORTEX_GROUP $who     # lets $who use the CLI over $RUNTIME_DIR/user.sock
   newgrp $CORTEX_GROUP     # or log out and back in
   cortex doctor     # checks the installation
+
+Optional agent (off until you start it; it works for the user in [agent] owner_uid of
+$CONFIG_FILE, and its host tools are off without one):
+  sudoedit $AGENT_FILE     # name your model
+  sudo usermod -aG $AGENT_IPC_GROUP $who     # lets $who use cortex ask and cortex chat
+  sudo systemctl enable --now cortex-agent.service
 EOF
     if [ "$BINDIR" != "$DEFAULT_BINDIR" ]; then
         printf "\n  PATH: add %s to your PATH (export PATH=\"%s:\$PATH\")\n" "$BINDIR" "$BINDIR"

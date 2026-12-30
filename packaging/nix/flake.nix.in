@@ -6,6 +6,7 @@
 #   imports = [ inputs.cortexos.nixosModules.cortexos ];
 #   services.cortexos.enable = true;
 #   users.users.<you>.extraGroups = [ "cortex" ];
+#   services.cortexos.agent.enable = true;      # optional; also join "cortex-agent-ipc"
 {
   description = "CortexOS: Linux memory, telemetry and copy-on-write sandbox substrate for coding agents";
 
@@ -59,10 +60,13 @@
             install -Dm0755 bin/cortexd          $out/bin/cortexd
             install -Dm0755 bin/cortex           $out/bin/cortex
             install -Dm0755 bin/cortex-hook-emit $out/bin/cortex-hook-emit
+            install -Dm0755 bin/cortex-agent     $out/bin/cortex-agent
 
             install -dm0755 $out/lib/systemd/system
-            sed "s|@BINDIR@|$out/bin|g" share/cortexos/systemd/cortexd.service.in \
-              > $out/lib/systemd/system/cortexd.service
+            for u in cortexd cortex-agent; do
+              sed "s|@BINDIR@|$out/bin|g" share/cortexos/systemd/$u.service.in \
+                > $out/lib/systemd/system/$u.service
+            done
             install -m0644 share/cortexos/systemd/cortexos.slice $out/lib/systemd/system/cortexos.slice
 
             install -dm0755 $out/share/cortexos
@@ -76,7 +80,7 @@
           '';
 
           meta = with pkgs.lib; {
-            description = "CortexOS substrate daemon (cortexd) and CLI (cortex)";
+            description = "CortexOS substrate daemon (cortexd), CLI (cortex) and optional agent (cortex-agent)";
             homepage = "https://github.com/kitdev-ai/cortexos-releases";
             license = licenses.unfree;
             platforms = [ "x86_64-linux" "aarch64-linux" ];
@@ -120,6 +124,11 @@
               defaultText = lib.literalExpression "\"\${cfg.package}/share/cortexos/policy.default.toml\"";
               description = "Default-deny policy, installed as /etc/cortexos/policy.toml.";
             };
+
+            agent.enable = lib.mkEnableOption ''
+              cortex-agent, the unprivileged agent. Name your model in /etc/cortexos/agent/agent.toml
+              (0640 root:cortex-agent; created from the template once, then yours: it may hold keys, so
+              it never goes through the Nix store)'';
           };
 
           config = lib.mkIf cfg.enable {
@@ -131,6 +140,22 @@
 
             # Members may use /run/cortexos/user.sock (0660 root:cortex).
             users.groups.cortex = { };
+            # Members may use the agent's chat socket.
+            users.groups.cortex-agent-ipc = { };
+            users.groups.cortex-agent = { };
+            users.groups.cortex-probe = { };
+            users.users.cortex-agent = {
+              isSystemUser = true;
+              group = "cortex-agent";
+              extraGroups = [ "cortex-agent-ipc" ];
+              description = "CortexOS Agent Service";
+            };
+            # cortexd runs read-only inspection commands as this user.
+            users.users.cortex-probe = {
+              isSystemUser = true;
+              group = "cortex-probe";
+              description = "CortexOS Inspection Commands";
+            };
 
             # [unverified] NixOS normally installs environment.etc entries as symlinks into
             # /etc/static -> /nix/store. cortexd opens some paths with openat2(RESOLVE_NO_SYMLINKS),
@@ -151,6 +176,18 @@
               "d /var/lib/cortexos         0700 root root -"
               "d /var/lib/cortexos/backups 0700 root root -"
               "d /var/log/cortexos         0700 root root -"
+              "d /var/lib/cortexos/programs  0750 root root -"
+              "d /var/lib/cortexos/rollbacks 0700 root root -"
+              "d /var/lib/cortex-agent       0750 cortex-agent cortex-agent -"
+              "d /etc/cortexos/agent         0750 root cortex-agent -"
+              "d /etc/cortexos/agent/skills  0750 root cortex-agent -"
+              "C /etc/cortexos/agent/agent.toml 0640 root cortex-agent - ${cfg.package}/share/cortexos/agent.default.toml"
+              "z /etc/cortexos/agent/agent.toml 0640 root cortex-agent -"
+              "C /etc/cortexos/alerts.toml 0600 root root - ${cfg.package}/share/cortexos/alerts.default.toml"
+              "z /etc/cortexos/alerts.toml 0600 root root -"
+              # [agent] skills_dir of the packaged configuration.
+              "d /usr/share/cortexos         0755 root root -"
+              "L+ /usr/share/cortexos/skills - - - - ${cfg.package}/share/cortexos/skills"
               "d /run/cortexos             0711 root root -"
               "d /cortex                   0755 root root -"
             ];
@@ -218,13 +255,13 @@
                 CapabilityBoundingSet = [
                   "CAP_SYS_ADMIN" "CAP_BPF" "CAP_PERFMON" "CAP_SYS_PTRACE" "CAP_DAC_READ_SEARCH"
                   "CAP_DAC_OVERRIDE" "CAP_CHOWN" "CAP_FOWNER" "CAP_FSETID" "CAP_MKNOD" "CAP_SETUID"
-                  "CAP_SETGID" "CAP_SETPCAP" "CAP_KILL" "CAP_SYS_RESOURCE"
+                  "CAP_SETGID" "CAP_SETPCAP" "CAP_KILL" "CAP_SYS_RESOURCE" "CAP_SYS_CHROOT"
                 ];
                 AmbientCapabilities = "";
                 NoNewPrivileges = true;
                 LockPersonality = true;
                 RestrictRealtime = true;
-                RestrictNamespaces = "mnt";
+                RestrictNamespaces = "mnt pid ipc uts net";
                 SystemCallArchitectures = "native";
 
                 RuntimeDirectory = "cortexos";
@@ -234,6 +271,61 @@
                 StateDirectoryMode = "0700";
                 LogsDirectory = "cortexos";
                 LogsDirectoryMode = "0700";
+              };
+            };
+
+            # Mirrors cortex-agent.service.
+            systemd.services.cortex-agent = lib.mkIf cfg.agent.enable {
+              description = "CortexOS agent (unprivileged)";
+              after = [ "cortexd.service" "network.target" ];
+              wants = [ "cortexd.service" ];
+              wantedBy = [ "multi-user.target" ];
+              startLimitIntervalSec = 60;
+              startLimitBurst = 5;
+              serviceConfig = {
+                Type = "exec";
+                ExecStart = "${bin}/cortex-agent --config /etc/cortexos/config.toml";
+                Restart = "on-failure";
+                RestartSec = 2;
+                TimeoutStopSec = 10;
+                User = "cortex-agent";
+                Group = "cortex-agent";
+                SupplementaryGroups = "cortex-agent-ipc";
+                NoNewPrivileges = true;
+                CapabilityBoundingSet = "";
+                AmbientCapabilities = "";
+                UMask = "0077";
+                Slice = "cortexos.slice";
+                MemoryMax = "256M";
+                TasksMax = 64;
+                OOMScoreAdjust = 500;
+                LimitCORE = 0;
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                PrivateTmp = true;
+                PrivateDevices = true;
+                ReadOnlyPaths = [ "-/etc/cortexos/agent" "-/usr/share/cortexos/skills" ];
+                ReadWritePaths = "/run/cortexos/agent";
+                RuntimeDirectory = "cortexos/agent/chat";
+                RuntimeDirectoryMode = "0750";
+                RuntimeDirectoryPreserve = true;
+                StateDirectory = "cortex-agent";
+                StateDirectoryMode = "0750";
+                MemoryDenyWriteExecute = true;
+                RestrictNamespaces = true;
+                RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+                RestrictRealtime = true;
+                RestrictSUIDSGID = true;
+                LockPersonality = true;
+                ProtectKernelTunables = true;
+                ProtectKernelModules = true;
+                ProtectKernelLogs = true;
+                ProtectControlGroups = true;
+                ProtectClock = true;
+                ProtectHostname = true;
+                SystemCallArchitectures = "native";
+                SystemCallFilter = "@system-service @sandbox";
+                SystemCallErrorNumber = "EPERM";
               };
             };
           };

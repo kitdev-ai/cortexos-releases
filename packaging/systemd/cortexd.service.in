@@ -10,7 +10,7 @@
 #    every workspace overlay from the host.
 #  * NO low LimitFSIZE on cortexd itself: SQLite WAL/checkpoint writes would get SIGXFSZ.
 #  * NO RestrictSUIDSGID= and NO SystemCallFilter= (see the note in [Service] below).
-#  * The only seccomp-backed options are the four listed below (RestrictNamespaces=mnt,
+#  * The only seccomp-backed options are the four listed below (RestrictNamespaces=mnt pid ipc uts net,
 #    SystemCallArchitectures=native, LockPersonality, RestrictRealtime). They and
 #    NoNewPrivileges are deliberately inherited by workspaces and the apply helper; cortexd resets
 #    oom_score_adj (500), umask (022), RLIMIT_NOFILE, RLIMIT_MEMLOCK and RLIMIT_CORE per child.
@@ -62,7 +62,7 @@ WorkingDirectory=/
 # breaks every uid drop (RepoReader, OpencodeDbTailer, BoundExecutor owner exec).
 
 # --- Capabilities & seccomp-backed hardening (no mount namespace) ------------------------------
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_MKNOD CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL CAP_SYS_RESOURCE
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_MKNOD CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL CAP_SYS_RESOURCE CAP_SYS_CHROOT
 AmbientCapabilities=
 NoNewPrivileges=yes
 # NO RestrictSUIDSGID=: systemd implements it with a seccomp filter that makes every openat2(2)
@@ -73,7 +73,17 @@ NoNewPrivileges=yes
 # NO SystemCallFilter= for the same reason (any filter that blocks openat2 breaks the jails).
 LockPersonality=yes
 RestrictRealtime=yes
-RestrictNamespaces=mnt
+# V4: namespace allowlist widened from `mnt` to `mnt pid ipc uts net` so the
+# sandbox_test dry-runs and probe workers can unshare/clone3 private pid/ipc/uts/net namespaces.
+# `user` and `cgroup` namespaces stay forbidden. Audited syscalls (none is blocked by this unit;
+# there is still NO SystemCallFilter=): mount, umount2, open_tree, move_mount, mount_setattr,
+# fsopen, fsconfig, fsmount need CAP_SYS_ADMIN; unshare / clone with CLONE_NEW{NS,PID,IPC,UTS,NET}
+# need CAP_SYS_ADMIN and this allowlist; setns(CLONE_NEWNS) (Mode 2B restack) additionally needs
+# CAP_SYS_CHROOT (setns(2)), which V4.0 adds to the bounding set.
+# clone3 is the exception: seccomp cannot read its flags, so any RestrictNamespaces= value makes
+# systemd answer every clone3 with ENOSYS (measured, systemd 257). Spawners must fall back to clone.
+# There is no CAP_NET_ADMIN: `lo` stays down inside a new network namespace.
+RestrictNamespaces=mnt pid ipc uts net
 SystemCallArchitectures=native
 
 # --- Directories (cortexd never uses /tmp: scratch is /var/lib/cortexos/scratch) ---------------

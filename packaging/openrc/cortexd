@@ -92,9 +92,18 @@ start_pre() {
 	checkpath --directory --owner root:root --mode 0700 /var/lib/cortexos || return 1
 	checkpath --directory --owner root:root --mode 0700 /var/lib/cortexos/backups || return 1
 	checkpath --directory --owner root:root --mode 0700 /var/log/cortexos || return 1
+	checkpath --directory --owner root:root --mode 0750 /var/lib/cortexos/programs || return 1
+	checkpath --directory --owner root:root --mode 0700 /var/lib/cortexos/rollbacks || return 1
 	checkpath --directory --owner root:root --mode 0711 /run/cortexos || return 1
+	# cortexd creates agent/, programs/ and tips/ below it with their owners and modes.
+	if [ -f /etc/cortexos/alerts.toml ]; then
+		checkpath --file --owner root:root --mode 0600 /etc/cortexos/alerts.toml || return 1
+	fi
 	if ! getent group cortex >/dev/null 2>&1; then
 		ewarn "group 'cortex' does not exist; non-root users cannot use user.sock (addgroup -S cortex / groupadd --system cortex)"
+	fi
+	if ! getent passwd cortex-probe >/dev/null 2>&1; then
+		ewarn "user 'cortex-probe' does not exist; inspection commands run as 'nobody'"
 	fi
 	if [ ! -r /etc/cortexos/config.toml ]; then
 		eerror "/etc/cortexos/config.toml is missing (copy /usr/share/cortexos/config.default.toml)"

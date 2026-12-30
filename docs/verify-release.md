@@ -38,7 +38,7 @@ is what protects you if this repository itself were compromised.
 ## Download
 
 ```bash
-v=3.2.1
+v=4.0.0
 base=https://github.com/kitdev-ai/cortexos-releases/releases/download/v$v
 for f in "cortexos-$v-linux-x86_64.tar.zst" SHA256SUMS SHA256SUMS.minisig SHA256SUMS.sshsig SHA256SUMS.asc; do
     curl -fLO "$base/$f"
@@ -73,7 +73,7 @@ Expected output:
 
 ```text
 Signature and comment signature verified
-Trusted comment: cortexos version=3.2.1 channel=stable timestamp=...
+Trusted comment: cortexos version=4.0.0 channel=stable timestamp=...
 ```
 
 Check that the trusted comment names the version you meant to download. The comment is covered by the
@@ -115,7 +115,7 @@ gpgv --keyring ./cortexos-release.gpg SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Expected: `cortexos-3.2.1-linux-x86_64.tar.zst: OK` for each file you downloaded. Any `FAILED` line means the
+Expected: `cortexos-4.0.0-linux-x86_64.tar.zst: OK` for each file you downloaded. Any `FAILED` line means the
 file is corrupt or has been tampered with. Do not install it.
 
 ## Inspecting the tarball
@@ -124,8 +124,8 @@ file is corrupt or has been tampered with. Do not install it.
 zstd -dc "cortexos-$v-linux-x86_64.tar.zst" | tar -tvf -
 ```
 
-A release tarball contains a single top directory with `bin/{cortexd,cortex,cortex-hook-emit}`, `share/cortexos/`
-(service files, default configuration), `LICENSE`, `BPF-SOURCE-NOTICE.md` and `THIRD_PARTY_NOTICES.md`. It
+A release tarball contains a single top directory with `bin/{cortexd,cortex,cortex-hook-emit,cortex-agent}`,
+`share/cortexos/` (service files, default configuration, the agent's skills), `LICENSE`, `BPF-SOURCE-NOTICE.md` and `THIRD_PARTY_NOTICES.md`. It
 contains no symlinks, device nodes or source code.
 
 Check the binaries' library needs:

@@ -1,0 +1,77 @@
+# cortex-agent.service (template: @BINDIR@ is replaced at install time)
+#
+# The CortexOS agent: an unprivileged process that talks to a language model. It has no rights on
+# the host. Everything it reads or changes goes through cortexd's /run/cortexos/agent/mcp.sock,
+# where cortexd checks policy, asks the human and writes the audit log. It also puts itself into a
+# Landlock jail at startup.
+#
+# Not enabled by default. cortexd works without it:  systemctl enable --now cortex-agent.service
+[Unit]
+Description=CortexOS agent (unprivileged)
+Documentation=https://github.com/kitdev-ai/cortexos-releases
+After=cortexd.service network.target
+Wants=cortexd.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=@BINDIR@/cortex-agent --config /etc/cortexos/config.toml
+# Also after cortexd replaced /run/cortexos/agent: Landlock rules point to the old directory then,
+# and the agent exits with an error to get a new jail.
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=10
+
+# --- identity ------------------------------------------------------------------------------------
+User=cortex-agent
+Group=cortex-agent
+SupplementaryGroups=cortex-agent-ipc
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+# --- resources -----------------------------------------------------------------------------------
+Slice=cortexos.slice
+MemoryMax=256M
+TasksMax=64
+OOMScoreAdjust=500
+LimitCORE=0
+
+# --- files ---------------------------------------------------------------------------------------
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# `-`: may be absent, for example before an administrator writes agent.toml.
+ReadOnlyPaths=-/etc/cortexos/agent -/usr/share/cortexos/skills
+ReadWritePaths=/run/cortexos/agent
+# chat.sock and the budget ledger. Kept over restarts of the agent, so a restart does not refill the
+# budget.
+RuntimeDirectory=cortexos/agent/chat
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+# The marks of the first-boot run and of a stop: neither a restart nor a reboot lifts a stop.
+StateDirectory=cortex-agent
+StateDirectoryMode=0750
+
+# --- kernel surface ------------------------------------------------------------------------------
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

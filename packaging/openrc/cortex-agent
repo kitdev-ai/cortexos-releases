@@ -1,0 +1,63 @@
+#!/sbin/openrc-run
+# OpenRC service script for cortex-agent (Alpine, Gentoo, Artix, ...).
+#
+# PREVIEW: non-systemd support is not yet certified. Report problems at
+# https://github.com/kitdev-ai/cortexos-releases
+#
+# The agent is optional and unprivileged. It talks to the language model named in
+# /etc/cortexos/agent/agent.toml and reaches the host only through cortexd's sockets in
+# /run/cortexos/agent. It puts itself into a Landlock jail when it starts. OpenRC has no equivalent of
+# the other sandboxing options in cortex-agent.service.
+
+# shellcheck disable=SC2034
+name="cortex-agent"
+# shellcheck disable=SC2034
+description="CortexOS agent (unprivileged)"
+# shellcheck disable=SC2034
+supervisor="supervise-daemon"
+# shellcheck disable=SC2034
+command="/usr/bin/cortex-agent"
+# shellcheck disable=SC2034
+command_args="--config /etc/cortexos/config.toml"
+# OpenRC gives the process the supplementary groups of the user (cortex-agent-ipc).
+# shellcheck disable=SC2034
+command_user="cortex-agent:cortex-agent"
+# shellcheck disable=SC2034
+no_new_privs="yes"
+# shellcheck disable=SC2034
+pidfile="/run/${RC_SVCNAME}.pid"
+# shellcheck disable=SC2034
+umask="0077"
+# shellcheck disable=SC2034
+respawn_delay=2
+# shellcheck disable=SC2034
+respawn_max=5
+# shellcheck disable=SC2034
+respawn_period=60
+# shellcheck disable=SC2034
+retry="TERM/10/KILL/5"
+
+depend() {
+	need cortexd
+	after net
+}
+
+start_pre() {
+	for _u in cortex-agent cortex-probe; do
+		if ! getent passwd "$_u" >/dev/null 2>&1; then
+			eerror "user '$_u' does not exist (addgroup -S $_u; adduser -S -D -H -h /nonexistent -s /sbin/nologin -G $_u $_u)"
+			return 1
+		fi
+	done
+	if ! getent group cortex-agent-ipc >/dev/null 2>&1; then
+		eerror "group 'cortex-agent-ipc' does not exist (addgroup -S cortex-agent-ipc; addgroup cortex-agent cortex-agent-ipc)"
+		return 1
+	fi
+	checkpath --directory --owner cortex-agent:cortex-agent --mode 0750 /var/lib/cortex-agent || return 1
+	checkpath --directory --owner root:cortex-agent --mode 0750 /etc/cortexos/agent || return 1
+	if [ -f /etc/cortexos/agent/agent.toml ]; then
+		checkpath --file --owner root:cortex-agent --mode 0640 /etc/cortexos/agent/agent.toml || return 1
+	fi
+	# cortexd owns /run/cortexos/agent; the agent only writes below chat/.
+	checkpath --directory --owner cortex-agent:cortex-agent --mode 0750 /run/cortexos/agent/chat
+}

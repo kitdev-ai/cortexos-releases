@@ -1,0 +1,35 @@
+#!/bin/sh
+# runit run script for cortex-agent (Void Linux, Artix, ...).
+#
+# PREVIEW: non-systemd support is not yet certified. Report problems at
+# https://github.com/kitdev-ai/cortexos-releases
+#
+# The agent is optional and unprivileged. It talks to the language model named in
+# /etc/cortexos/agent/agent.toml and reaches the host only through cortexd's sockets in
+# /run/cortexos/agent. It puts itself into a Landlock jail when it starts. runit has no equivalent of
+# the other sandboxing options in cortex-agent.service.
+exec 2>&1
+
+for u in cortex-agent cortex-probe; do
+	getent passwd "$u" >/dev/null 2>&1 || {
+		echo "cortex-agent: user '$u' does not exist (useradd -r -U -M -d /nonexistent -s /sbin/nologin $u)"
+		exit 1
+	}
+done
+getent group cortex-agent-ipc >/dev/null 2>&1 || {
+	echo "cortex-agent: group 'cortex-agent-ipc' does not exist (groupadd -r cortex-agent-ipc; usermod -aG cortex-agent-ipc cortex-agent)"
+	exit 1
+}
+# cortexd makes the directory; runit starts this script again until it is there.
+[ -d /run/cortexos/agent ] || { echo "cortex-agent: waiting for cortexd"; sleep 2; exit 1; }
+
+install -d -m 0750 -o cortex-agent -g cortex-agent /var/lib/cortex-agent /run/cortexos/agent/chat || exit 1
+if [ -f /etc/cortexos/agent/agent.toml ]; then
+	chown root:cortex-agent /etc/cortexos/agent /etc/cortexos/agent/agent.toml || exit 1
+	chmod 0750 /etc/cortexos/agent || exit 1
+	chmod 0640 /etc/cortexos/agent/agent.toml || exit 1
+fi
+
+umask 0077
+cd / || exit 1
+exec chpst -u cortex-agent:cortex-agent:cortex-agent-ipc /usr/bin/cortex-agent --config /etc/cortexos/config.toml

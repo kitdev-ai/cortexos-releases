@@ -3,7 +3,8 @@
 **A local intelligence and reversible-execution layer for Linux machines and the AI coding agents that run
 on them.**
 
-CortexOS is a root-native Linux daemon (`cortexd`) plus a CLI (`cortex`). It watches what processes and
+CortexOS is a root-native Linux daemon (`cortexd`), a CLI (`cortex`) and an optional, unprivileged agent
+(`cortex-agent`). It watches what processes and
 coding agents actually do on your machine, keeps the conclusions in a small local SQLite memory, and gives
 every agent and every human the same view through one place: a self-updating **`/cortex` knowledge
 filesystem**.
@@ -21,13 +22,16 @@ filesystem**.
   repository, then snapshot, diff, roll back, or promote the result. Promotion to your real files needs a human.
 - **Local read-only web dashboard** on `http://127.0.0.1:9470` (loopback only, `GET`/`HEAD` only), plus a
   stdio MCP server (`cortex mcp`) and a `--json` CLI. All of them read the same data.
-- **100 % local.** No cloud service, no account, no telemetry sent anywhere. Optional local language-model
-  features stay off until you enable them.
+- **An optional agent that asks first.** `cortex-agent` answers questions about the machine and proposes
+  repairs, using the model you name. It has no rights of its own: `cortexd` checks every action against
+  policy, by default tests it and waits for a human's approval, and can roll it back. Off until you start it.
+- **Local by default.** No cloud service, no account, no telemetry. Nothing leaves the machine unless you
+  configure a remote model or a notification channel yourself.
 
 It works alongside the agents you already use (Claude Code, Codex, OpenCode, Aider, Antigravity and others),
 without wrapping or orchestrating them. CortexOS observes and remembers; it never drives an agent.
 
-> **Status: preview release (v3.2.1).** This repository holds the signed binary releases, installer,
+> **Status: preview release (v4.0.0).** This repository holds the signed binary releases, installer,
 > packaging files, documentation, and the open-source eBPF kernel program. The userspace source is not
 > public. See [Licensing](#security-privacy-and-licensing).
 
@@ -69,7 +73,7 @@ What the installer does before it changes anything:
 To check a release by hand (no root needed), see [docs/verify-release.md](docs/verify-release.md):
 
 ```bash
-sh install.sh --verify-only --offline ./cortexos-3.2.1-linux-x86_64.tar.zst
+sh install.sh --verify-only --offline ./cortexos-4.0.0-linux-x86_64.tar.zst
 ```
 
 ### Native packages
@@ -78,8 +82,8 @@ Every [release](https://github.com/kitdev-ai/cortexos-releases/releases) ships:
 
 | Package | For | Install |
 |---|---|---|
-| `cortexos_<v>_amd64.deb`, `cortexos_<v>_arm64.deb` | Ubuntu, Debian | `sudo apt install ./cortexos_3.2.1_amd64.deb` |
-| `cortexos-<v>-1.x86_64.rpm`, `cortexos-<v>-1.aarch64.rpm` | Fedora, RHEL, Rocky, Alma | `sudo dnf install ./cortexos-3.2.1-1.x86_64.rpm` |
+| `cortexos_<v>_amd64.deb`, `cortexos_<v>_arm64.deb` | Ubuntu, Debian | `sudo apt install ./cortexos_4.0.0_amd64.deb` |
+| `cortexos-<v>-1.x86_64.rpm`, `cortexos-<v>-1.aarch64.rpm` | Fedora, RHEL, Rocky, Alma | `sudo dnf install ./cortexos-4.0.0-1.x86_64.rpm` |
 | `cortexos-<v>-linux-x86_64.tar.zst`, `…-aarch64.tar.zst` | any Linux with glibc 2.28 or later | `sudo sh install.sh --offline <tarball>` |
 | `cortexos-cli-<v>-linux-<arch>-musl.tar.zst` | Alpine, containers (static `cortex` + `cortex-hook-emit` only) | extract and copy `bin/*` into your `PATH` |
 | AUR `cortexos-bin` | Arch Linux | PKGBUILD template in [`packaging/aur/cortexos-bin`](packaging/aur/cortexos-bin) |
@@ -183,7 +187,7 @@ sudo sh install.sh --purge             # remove everything, including configurat
 
 Licensing:
 
-- The **userspace binaries** (`cortexd`, `cortex`, `cortex-hook-emit`, the embedded dashboard) are proprietary
+- The **userspace binaries** (`cortexd`, `cortex`, `cortex-hook-emit`, `cortex-agent`, the embedded dashboard) are proprietary
   and distributed under the evaluation and binary distribution license in [`LICENSE`](LICENSE).
 - The **kernel eBPF program** embedded in `cortexd` is open source under `GPL-2.0-only OR BSD-2-Clause` (it
   declares the BPF license `Dual BSD/GPL`). Its complete source is in [`bpf/`](bpf); see

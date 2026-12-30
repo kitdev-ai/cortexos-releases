@@ -26,7 +26,16 @@ prepare_dir() {
 prepare_dir /var/lib/cortexos 0700
 prepare_dir /var/lib/cortexos/backups 0700
 prepare_dir /var/log/cortexos 0700
+prepare_dir /var/lib/cortexos/programs 0750
+prepare_dir /var/lib/cortexos/rollbacks 0700
 prepare_dir /run/cortexos 0711
+# cortexd creates agent/, programs/ and tips/ below it with their owners and modes.
+if [ -f /etc/cortexos/alerts.toml ]; then
+	chown root:root /etc/cortexos/alerts.toml || exit 1
+	chmod 0600 /etc/cortexos/alerts.toml || exit 1
+fi
+getent passwd cortex-probe >/dev/null 2>&1 ||
+	echo "cortexd: user 'cortex-probe' does not exist; inspection commands run as 'nobody'"
 
 if [ ! -r /etc/cortexos/config.toml ]; then
 	echo "cortexd: /etc/cortexos/config.toml is missing (copy /usr/share/cortexos/config.default.toml)"

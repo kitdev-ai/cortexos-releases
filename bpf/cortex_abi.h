@@ -206,14 +206,16 @@ struct out_tail {                    /* 8,720 B */
 };
 CORTEX_STATIC_ASSERT(sizeof(struct out_tail) == 8720, "out_tail size");
 
-/* cortex_watch (HASH 4,096): transcript inodes, inserted by userspace transcript discovery. */
+/* cortex_watch (HASH 4,096): transcript inodes, inserted by userspace transcript discovery, and
+ * at most 256 operator / agent file watches (kind WATCH_KIND_GENERIC, session_root 0). */
+#define WATCH_KIND_GENERIC 255 /* never a harness_kind: a profile has at most 255 harnesses */
 struct watch_key {
     __u64 s_dev; /* kernel dev_t */
     __u64 i_ino;
 };
 CORTEX_STATIC_ASSERT(sizeof(struct watch_key) == 16, "watch_key size");
 struct watch_val {
-    __u8 kind;                       /* 0  harness_kind */
+    __u8 kind;                       /* 0  harness_kind or WATCH_KIND_GENERIC */
     __u8 _pad[7];                    /* 1 */
     struct proc_key session_root;    /* 8 */
     __u32 pending;                   /* 24 kernel sets 1 (xchg) on doorbell; reader clears to 0 */

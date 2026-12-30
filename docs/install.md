@@ -13,7 +13,7 @@ ships the same binaries in several formats. Pick the one that suits your distrib
 - [After installing](#after-installing)
 - [Upgrading](#upgrading) · [Rolling back](#rolling-back) · [Uninstalling](#uninstalling)
 
-Replace `3.2.1` with the version you are installing. Release assets are listed at
+Replace `4.0.0` with the version you are installing. Release assets are listed at
 <https://github.com/kitdev-ai/cortexos-releases/releases>.
 
 ## Before you start
@@ -46,7 +46,7 @@ Works on any x86_64 or arm64 distribution that runs systemd 245+ and glibc 2.28+
 curl -fsSL https://raw.githubusercontent.com/kitdev-ai/cortexos-releases/main/install.sh -o install.sh
 less install.sh                        # read what you are about to run as root
 sudo sh install.sh                     # latest stable release
-sudo sh install.sh --version 3.2.1     # or a specific release
+sudo sh install.sh --version 4.0.0     # or a specific release
 ```
 
 The installer verifies the signature on `SHA256SUMS` with the first available verifier (`minisign`, `sqv`,
@@ -65,16 +65,18 @@ release cannot be replayed as the latest one.
 machine, then:
 
 ```bash
-sudo sh install.sh --offline ./cortexos-3.2.1-linux-x86_64.tar.zst
+sudo sh install.sh --offline ./cortexos-4.0.0-linux-x86_64.tar.zst
 ```
 
 **Layout.** Binaries live in `/opt/cortexos/versions/<version>/bin`, with `/opt/cortexos/current` and
 `/opt/cortexos/previous` symlinks and links in `/usr/local/bin`. Configuration is in `/etc/cortexos`, state in
 `/var/lib/cortexos`, and the service in `/etc/systemd/system/cortexd.service`. CortexFS is mounted at `/cortex`.
+The optional agent adds `/etc/systemd/system/cortex-agent.service` (not enabled), its skills in
+`/usr/share/cortexos/skills` and the system users `cortex-agent` and `cortex-probe`.
 
 Useful flags: `--dry-run`, `--yes` (non-interactive), `--upgrade`, `--rollback`, `--uninstall`, `--purge`,
-`--offline <tarball>`, `--verify-only`, `--live-llm` (enable optional local language-model features if a
-local server already runs on `127.0.0.1:8000`). Run `sh install.sh --help` for the full list.
+`--offline <tarball>`, `--verify-only`, `--live-llm` (enable CPU embeddings for search if Ollama
+already runs on `127.0.0.1:11434`). Run `sh install.sh --help` for the full list.
 
 ## Option B: native packages
 
@@ -84,7 +86,7 @@ install with your package manager. Packages install the service but never start 
 ### Ubuntu 22.04 / 24.04 / 25.04, Debian 12 / 13
 
 ```bash
-v=3.2.1; arch=$(dpkg --print-architecture)          # amd64 or arm64
+v=4.0.0; arch=$(dpkg --print-architecture)          # amd64 or arm64
 base=https://github.com/kitdev-ai/cortexos-releases/releases/download/v$v
 curl -fLO "$base/cortexos_${v}_${arch}.deb"
 for s in SHA256SUMS SHA256SUMS.minisig SHA256SUMS.sshsig SHA256SUMS.asc; do curl -fLO "$base/$s"; done
@@ -107,7 +109,7 @@ Notes:
 ### Fedora 41+, RHEL / Rocky / Alma 9 and 10
 
 ```bash
-v=3.2.1; arch=$(uname -m)                             # x86_64 or aarch64
+v=4.0.0; arch=$(uname -m)                             # x86_64 or aarch64
 base=https://github.com/kitdev-ai/cortexos-releases/releases/download/v$v
 curl -fLO "$base/cortexos-${v}-1.${arch}.rpm"
 for s in SHA256SUMS SHA256SUMS.minisig SHA256SUMS.sshsig SHA256SUMS.asc; do curl -fLO "$base/$s"; done
@@ -133,7 +135,7 @@ to the AUR, build it from the template in this repository:
 ```bash
 git clone https://github.com/kitdev-ai/cortexos-releases.git
 cd cortexos-releases/packaging/aur/cortexos-bin
-v=3.2.1
+v=4.0.0
 sed -e "s/@VERSION@/$v/" PKGBUILD.in > PKGBUILD
 # fill the two sha256sums from the release's signed SHA256SUMS:
 grep -E "cortexos-$v-linux-(x86_64|aarch64)\.tar\.zst" ../../../SHA256SUMS
@@ -166,7 +168,7 @@ talks to a `cortexd` on the host (through a bind-mounted `/run/cortexos`) and pr
 shell integration:
 
 ```bash
-v=3.2.1; arch=$(uname -m)
+v=4.0.0; arch=$(uname -m)
 curl -fLO "https://github.com/kitdev-ai/cortexos-releases/releases/download/v$v/cortexos-cli-${v}-linux-${arch}-musl.tar.zst"
 # verify it first (verify-release.md), then:
 zstd -dc "cortexos-cli-${v}-linux-${arch}-musl.tar.zst" | tar -xf -
@@ -202,6 +204,26 @@ cat /cortex/README.md
 Dashboard: `http://127.0.0.1:9470/`. `sudo cortex daemon token` shows where the read-only API token is and how
 to use it. From another machine, use `ssh -L 9470:127.0.0.1:9470 <host>`.
 
+## The optional agent
+
+`cortex-agent` is installed but not started. It needs a language model that you choose, on this machine or
+elsewhere:
+
+```bash
+sudoedit /etc/cortexos/agent/agent.toml                 # name the model; readable by root and cortex-agent only
+sudo usermod -aG cortex-agent-ipc "$USER"               # lets you use `cortex ask` and `cortex chat`
+sudo systemctl enable --now cortex-agent.service
+```
+
+The agent works for one user, `owner_uid` under `[agent]` in `/etc/cortexos/config.toml`: its commands and file
+reads run as that user. A new installation with `sudo sh install.sh` sets it to you. After an upgrade from 3.2,
+or with a package, add it yourself (`id -u` shows your uid) and restart `cortexd`. Until it is set, every tool
+that touches the host is refused.
+
+Notifications (Telegram, Slack, ntfy) are configured in `/etc/cortexos/alerts.toml`, which only
+root can read. Your own skills go to `/etc/cortexos/agent/skills/`. To switch the agent off again:
+`sudo systemctl disable --now cortex-agent.service`; `cortexd` works the same without it.
+
 ## Upgrading
 
 | Installed with | Upgrade |
@@ -211,21 +233,27 @@ to use it. From another machine, use `ssh -L 9470:127.0.0.1:9470 <host>`.
 | `.rpm` | `sudo dnf upgrade ./cortexos-<new>-1.<arch>.rpm` |
 | AUR | rebuild the PKGBUILD for the new version |
 
-Before switching versions, the installer backs up the database to `/var/lib/cortexos/backups/`. Restarting
+Before switching versions, the installer backs up the database to `/var/lib/cortexos/backups/` and checks the
+copy. If that fails, the upgrade stops and nothing is changed, also with `--yes`. Restarting
 `cortexd` stops processes still running inside CortexOS workspaces, so the installer warns you first. Package
 upgrades never restart a running daemon. Restart it when convenient: `sudo systemctl restart cortexd`.
 
 Configuration in `/etc/cortexos/` is preserved across upgrades. Pristine defaults are kept next to it in
 `/usr/share/cortexos/` (packages) or in the version directory (installer).
 
-Database migrations only move forward. To downgrade, use `--rollback`, which also restores the backup.
+Database migrations only move forward: 3.2 cannot read the database of 4.0. To go back, use `--rollback`.
 
 ## Rolling back
 
 ```bash
 sudo sh install.sh --rollback                     # back to the previous installed version
-sudo sh install.sh --rollback --version 3.2.0 --yes   # or install an explicit older release
+sudo sh install.sh --version 4.0.0 --yes          # or install an explicit older release that reads the same database
 ```
+
+If the older version cannot read the current database, `--rollback` also restores the backup from before the
+upgrade. What CortexOS recorded since then is missing afterwards, so the installer asks first (`--yes` agrees),
+and it keeps the newer database next to the restored one as `cortex-v3.db.replaced-<time>`. Without a usable
+backup it refuses and changes nothing.
 
 With packages, install the older package file explicitly (`apt install ./<old>.deb`, `dnf downgrade ./<old>.rpm`).
 

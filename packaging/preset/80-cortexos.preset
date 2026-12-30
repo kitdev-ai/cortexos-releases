@@ -7,3 +7,6 @@
 # administrator may override this with a lower-numbered preset containing
 # `enable cortexd.service` (for example /etc/systemd/system-preset/50-cortexos.preset).
 disable cortexd.service
+# The agent talks to a language model the administrator chooses in /etc/cortexos/agent/agent.toml, so
+# it is opt-in too: `systemctl enable --now cortex-agent.service`. cortexd works without it.
+disable cortex-agent.service

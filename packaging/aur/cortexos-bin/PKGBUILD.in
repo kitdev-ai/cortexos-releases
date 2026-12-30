@@ -7,6 +7,8 @@
 #   systemctl enable --now cortexd.service
 #   usermod -aG cortex <user>        # user.sock access for non-root users; log in again
 #   cortex doctor
+#   optional agent: name a model in /etc/cortexos/agent/agent.toml, then
+#   systemctl enable --now cortex-agent.service; usermod -aG cortex-agent-ipc <user>
 # Arch does not apply systemd presets on install, so no preset file is packaged.
 #
 # fuse3 is not a dependency: cortexd mounts CortexFS on /cortex directly with mount(2) and does
@@ -15,14 +17,15 @@
 pkgname=cortexos-bin
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="CortexOS: Linux memory, telemetry and copy-on-write sandbox substrate for coding agents (cortexd + cortex CLI)"
+pkgdesc="CortexOS: Linux memory, telemetry and copy-on-write sandbox substrate for coding agents (cortexd, cortex CLI and optional agent)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/kitdev-ai/cortexos-releases"
 license=('LicenseRef-CortexOS-Proprietary')
 depends=('glibc' 'systemd')
 provides=('cortexos')
 conflicts=('cortexos')
-backup=('etc/cortexos/config.toml' 'etc/cortexos/policy.toml')
+backup=('etc/cortexos/config.toml' 'etc/cortexos/policy.toml' 'etc/cortexos/alerts.toml'
+        'etc/cortexos/agent/agent.toml')
 options=('!strip' '!debug')
 source_x86_64=("https://github.com/kitdev-ai/cortexos-releases/releases/download/v${pkgver}/cortexos-${pkgver}-linux-x86_64.tar.zst")
 source_aarch64=("https://github.com/kitdev-ai/cortexos-releases/releases/download/v${pkgver}/cortexos-${pkgver}-linux-aarch64.tar.zst")
@@ -37,19 +40,20 @@ package() {
   install -Dm0755 "${_src}/bin/cortexd" "${pkgdir}/usr/bin/cortexd"
   install -Dm0755 "${_src}/bin/cortex" "${pkgdir}/usr/bin/cortex"
   install -Dm0755 "${_src}/bin/cortex-hook-emit" "${pkgdir}/usr/bin/cortex-hook-emit"
+  install -Dm0755 "${_src}/bin/cortex-agent" "${pkgdir}/usr/bin/cortex-agent"
 
-  # systemd units (the service template is rendered for /usr/bin)
+  # systemd units (the service templates are rendered for /usr/bin)
   install -dm0755 "${pkgdir}/usr/lib/systemd/system"
-  sed 's|@BINDIR@|/usr/bin|g' "${_share}/systemd/cortexd.service.in" \
-    > "${pkgdir}/usr/lib/systemd/system/cortexd.service"
-  chmod 0644 "${pkgdir}/usr/lib/systemd/system/cortexd.service"
-  if grep -q '@BINDIR@' "${pkgdir}/usr/lib/systemd/system/cortexd.service"; then
-    echo "cortexd.service still contains @BINDIR@" >&2
-    return 1
-  fi
+  local _u
+  for _u in cortexd cortex-agent; do
+    sed 's|@BINDIR@|/usr/bin|g' "${_share}/systemd/${_u}.service.in" \
+      > "${pkgdir}/usr/lib/systemd/system/${_u}.service"
+    chmod 0644 "${pkgdir}/usr/lib/systemd/system/${_u}.service"
+  done
   install -Dm0644 "${_share}/systemd/cortexos.slice" "${pkgdir}/usr/lib/systemd/system/cortexos.slice"
 
-  # sysusers.d (group cortex) and tmpfiles.d (state, logs, /run/cortexos, /cortex)
+  # sysusers.d (groups cortex, cortex-agent-ipc; users cortex-agent, cortex-probe) and tmpfiles.d (state,
+  # logs, /run/cortexos, /cortex; it also gives agent.toml to root:cortex-agent)
   install -Dm0644 "${_share}/sysusers.d/cortexos.conf" "${pkgdir}/usr/lib/sysusers.d/cortexos.conf"
   install -Dm0644 "${_share}/tmpfiles.d/cortexos.conf" "${pkgdir}/usr/lib/tmpfiles.d/cortexos.conf"
 
@@ -58,6 +62,17 @@ package() {
   install -Dm0644 "${_share}/policy.default.toml" "${pkgdir}/etc/cortexos/policy.toml"
   install -Dm0644 "${_share}/config.default.toml" "${pkgdir}/usr/share/cortexos/config.default.toml"
   install -Dm0644 "${_share}/policy.default.toml" "${pkgdir}/usr/share/cortexos/policy.default.toml"
+
+  # Secrets: templates without values, readable for root (and cortex-agent) only
+  install -dm0750 "${pkgdir}/etc/cortexos/agent" "${pkgdir}/etc/cortexos/agent/skills"
+  install -m0640 "${_share}/agent.default.toml" "${pkgdir}/etc/cortexos/agent/agent.toml"
+  install -m0600 "${_share}/alerts.default.toml" "${pkgdir}/etc/cortexos/alerts.toml"
+  install -Dm0644 "${_share}/agent.default.toml" "${pkgdir}/usr/share/cortexos/agent.default.toml"
+  install -Dm0644 "${_share}/alerts.default.toml" "${pkgdir}/usr/share/cortexos/alerts.default.toml"
+
+  # The agent's skills
+  install -dm0755 "${pkgdir}/usr/share/cortexos/skills"
+  install -m0644 "${_share}"/skills/*.md "${pkgdir}/usr/share/cortexos/skills/"
 
   # License and notices
   install -Dm0644 "${_src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
