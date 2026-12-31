@@ -1,5 +1,5 @@
 #!/bin/sh
-# CortexOS V3 standalone installer (the "curl | sh" path).
+# CortexOS standalone installer (the "curl | sh" path).
 #
 #   curl --proto '=https' --tlsv1.2 -sSfL \
 #     https://github.com/kitdev-ai/cortexos-releases/releases/latest/download/install.sh -o install.sh
@@ -9,6 +9,7 @@
 #   The same script is published at the root of the public repository:
 #     https://raw.githubusercontent.com/kitdev-ai/cortexos-releases/main/install.sh
 #   Verify a downloaded release without installing anything (no root needed):
+#     sh install.sh --verify-only --version <version>      # downloads to a temporary directory
 #     sh install.sh --verify-only --offline ./cortexos-<version>-linux-<arch>.tar.zst
 #
 # What it does (systemd hosts only):
@@ -254,7 +255,7 @@ confirm() {
 
 usage() {
     cat <<EOF
-CortexOS V3 installer (systemd hosts, x86_64 / aarch64, glibc >= ${MIN_GLIBC})
+CortexOS installer (systemd hosts, x86_64 / aarch64, glibc >= ${MIN_GLIBC})
 
 Usage:
   sudo sh install.sh [OPTIONS]
@@ -273,7 +274,9 @@ Install / upgrade:
   --dry-run                   Print every check, URL and command; change nothing, download nothing
 
 Other modes:
-  --rollback                  Switch back to the previous installed version and restart.
+  --rollback                  Switch back to the previous installed version (its programs,
+                              units and skills) and restart. Use the installer of the version
+                              you are leaving.
                               With --version <v> --yes: install an older release explicitly
   --uninstall                 Stop cortexd, recover mounts, remove units, links and /opt/cortexos.
                               Keeps /etc/cortexos and /var/lib/cortexos
@@ -282,10 +285,14 @@ Other modes:
   --repo apt|rpm|apk          Print package-manager installation instructions instead
 
 Verification:
-  --verify-only               With --offline <file>: verify the signature on SHA256SUMS, the
-                              file's SHA-256 and (for tarballs) the archive layout, then exit.
-                              Needs no root and changes nothing. <file> may be any release asset
-                              (.tar.zst, .deb, .rpm)
+  --verify-only               Download the release for this machine (--version <v>, default:
+                              latest stable) to a private temporary directory, verify the
+                              signatures on SHA256SUMS, the tarball's SHA-256 and its layout,
+                              delete it and exit. All three signature files must be there, and
+                              each one that an installed tool can check must be good.
+                              With --offline <file>: verify a local release asset instead
+                              (.tar.zst, .deb, .rpm), and download nothing.
+                              Needs no root and installs nothing
   --keys-dir <dir>            Trust the public keys in <dir> (cortexos-release.pub,
                               cortexos-release.ssh.pub, cortexos-release.asc) instead of the
                               keys embedded in this script
@@ -404,8 +411,9 @@ parse_args() {
         [ "$MODE" = "install" ] ||
             die "--verify-only cannot be combined with --uninstall, --purge, --rollback or --repo"
         MODE="verify"
-        [ -n "$OFFLINE_TARBALL" ] ||
-            die "--verify-only needs --offline <file> (a release asset with SHA256SUMS and its signatures next to it, or --sums)"
+        if [ "$CHANNEL" = "canary" ] && [ -z "$VERSION" ] && [ -z "$OFFLINE_TARBALL" ]; then
+            die "--channel canary requires --version <v> (GitHub's latest-release link never points at a pre-release)"
+        fi
         [ "$DRY_RUN" -eq 0 ] || die "--verify-only changes nothing already; do not combine it with --dry-run"
         if [ "$UPGRADE" -eq 1 ] || [ "$ROLLBACK" -eq 1 ]; then
             die "--verify-only cannot be combined with --upgrade or --rollback"
@@ -895,6 +903,16 @@ no_key_message() {
     warn "this installer build has no release key (the embedded keys are placeholders), so it cannot verify any release."
 }
 
+# require_release_key: an installer without any release key cannot verify anything, so it stops before the
+# first download. verify_sums checks again: this only makes the refusal early and its reason clear.
+require_release_key() {
+    if [ "$INSECURE" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then return 0; fi
+    if is_placeholder "$MINISIGN_PUBKEY" && is_placeholder "$SSH_PUBKEY" && ! openpgp_key_usable; then
+        no_key_message
+        verification_failed "no release key embedded in this installer build; verification fails closed"
+    fi
+}
+
 verification_failed() {
     cat >&2 <<EOF
 [cortexos-install] ERROR: $1
@@ -915,6 +933,62 @@ EOF
 freshness_warning() {
     warn "verified with $VERIFIED_BY: authentic, but only minisign also binds version and channel."
     warn "Install minisign, or pin --version, to protect against replay of an older signed release."
+}
+
+# One check per signature format: <SHA256SUMS> with its signature next to it.
+minisign_ok() {
+    minisign -V -P "$MINISIGN_PUBKEY" -m "$1" -x "$1.minisig" >/dev/null 2>&1
+}
+
+sqv_ok() {
+    sqv --keyring "$WORKDIR/release-key.asc" "$1.asc" "$1" >/dev/null 2>&1
+}
+
+# Needs $WORKDIR/release-key.gpg from dearmor_key.
+gpgv_ok() {
+    mkdir -p "$WORKDIR/gnupg"
+    chmod 700 "$WORKDIR/gnupg"
+    gpgv --homedir "$WORKDIR/gnupg" --keyring "$WORKDIR/release-key.gpg" "$1.asc" "$1" >/dev/null 2>&1
+}
+
+ssh_ok() {
+    printf '%s %s\n' "$SIGN_NAMESPACE" "$SSH_PUBKEY" >"$WORKDIR/allowed_signers"
+    ssh-keygen -Y verify -f "$WORKDIR/allowed_signers" -I "$SIGN_NAMESPACE" \
+        -n "$SIGN_NAMESPACE" -s "$1.sshsig" <"$1" >/dev/null 2>&1
+}
+
+# verify_every_signature <sums>: after verify_sums accepted one signature, no other may be bad.
+# A format without its tool or its key is named, not passed over in silence.
+verify_every_signature() {
+    local sums="$1" good="" unchecked=""
+    if ! have minisign || is_placeholder "$MINISIGN_PUBKEY"; then
+        unchecked="$unchecked .minisig"
+    elif minisign_ok "$sums"; then
+        good="$good minisign"
+    else
+        verification_failed "minisign: BAD signature on SHA256SUMS"
+    fi
+    openpgp_pubkey_armored >"$WORKDIR/release-key.asc"
+    if ! openpgp_key_usable; then
+        unchecked="$unchecked .asc"
+    elif have sqv; then
+        sqv_ok "$sums" || verification_failed "sqv: BAD OpenPGP signature on SHA256SUMS"
+        good="$good sqv"
+    elif have gpgv && dearmor_key "$WORKDIR/release-key.asc" "$WORKDIR/release-key.gpg"; then
+        gpgv_ok "$sums" || verification_failed "gpgv: BAD OpenPGP signature on SHA256SUMS"
+        good="$good gpgv"
+    else
+        unchecked="$unchecked .asc"
+    fi
+    if ! ssh_sig_supported || is_placeholder "$SSH_PUBKEY"; then
+        unchecked="$unchecked .sshsig"
+    elif ssh_ok "$sums"; then
+        good="$good ssh-keygen"
+    else
+        verification_failed "ssh-keygen: BAD signature on SHA256SUMS"
+    fi
+    log "good signatures:$good"
+    [ -z "$unchecked" ] || log "not checked (no tool or no key for it):$unchecked"
 }
 
 verify_sums() {
@@ -952,7 +1026,7 @@ verify_sums() {
         verification_failed "minisign is installed but SHA256SUMS.minisig is missing; refusing to fall back (version/channel binding)"
     else
         any_key=1
-        if minisign -V -P "$MINISIGN_PUBKEY" -m "$sums" -x "$dir/SHA256SUMS.minisig" >/dev/null 2>&1; then
+        if minisign_ok "$sums"; then
             VERIFIED_BY="minisign"
             parse_trusted_comment "$dir/SHA256SUMS.minisig"
             return 0
@@ -971,7 +1045,7 @@ verify_sums() {
     else
         any_key=1
         if have sqv; then
-            if sqv --keyring "$kr" "$dir/SHA256SUMS.asc" "$sums" >/dev/null 2>&1; then
+            if sqv_ok "$sums"; then
                 VERIFIED_BY="sqv"
                 freshness_warning
                 return 0
@@ -981,10 +1055,7 @@ verify_sums() {
         status_lines="$status_lines sqv:not-installed"
         if have gpgv; then
             if dearmor_key "$kr" "$WORKDIR/release-key.gpg"; then
-                mkdir -p "$WORKDIR/gnupg"
-                chmod 700 "$WORKDIR/gnupg"
-                if gpgv --homedir "$WORKDIR/gnupg" --keyring "$WORKDIR/release-key.gpg" \
-                    "$dir/SHA256SUMS.asc" "$sums" >/dev/null 2>&1; then
+                if gpgv_ok "$sums"; then
                     VERIFIED_BY="gpgv"
                     freshness_warning
                     return 0
@@ -1007,9 +1078,7 @@ verify_sums() {
         status_lines="$status_lines ssh-keygen:no-signature-file"
     else
         any_key=1
-        printf '%s %s\n' "$SIGN_NAMESPACE" "$SSH_PUBKEY" >"$WORKDIR/allowed_signers"
-        if ssh-keygen -Y verify -f "$WORKDIR/allowed_signers" -I "$SIGN_NAMESPACE" \
-            -n "$SIGN_NAMESPACE" -s "$dir/SHA256SUMS.sshsig" <"$sums" >/dev/null 2>&1; then
+        if ssh_ok "$sums"; then
             VERIFIED_BY="ssh-keygen"
             freshness_warning
             return 0
@@ -1324,26 +1393,42 @@ install_secret_file() {
 }
 
 install_agent_config() {
-    local share="$1/share/cortexos" f
+    local share="$1/share/cortexos"
     # Releases before 4.0.0 have no agent.
     if [ "$DRY_RUN" -eq 0 ] && [ ! -f "$share/agent.default.toml" ]; then return 0; fi
     run install -d -m 0750 -o root -g "$AGENT_USER" "$AGENT_CONFIG_DIR" "$AGENT_CONFIG_DIR/skills"
     install_secret_file "$share/agent.default.toml" "$AGENT_FILE" 0640 "$AGENT_USER"
     install_secret_file "$share/alerts.default.toml" "$ALERTS_FILE" 0600 root
-    # The shipped skills. The operator's own are in /etc/cortexos/agent/skills and win.
-    run install -d -m 0755 -o root -g root /usr/share/cortexos "$SKILLS_DIR"
+}
+
+# install_skills <release dir>: the shipped skills of the version that gets activated, and no others.
+# The operator's own are in /etc/cortexos/agent/skills and win. Returns 1 on failure, so that a switch
+# back can go on; a release before 4.0.0 has no skills and leaves none.
+install_skills() {
+    local share="$1/share/cortexos" f
     if [ "$DRY_RUN" -eq 1 ]; then
+        run install -d -m 0755 -o root -g root "${SKILLS_DIR%/*}" "$SKILLS_DIR"
         printf '[dry-run] install -m 0644 -o root -g root %s/skills/*.md %s/\n' "$share" "$SKILLS_DIR"
         return 0
     fi
+    if [ -f "$share/agent.default.toml" ]; then
+        for f in "$share"/skills/*.md; do
+            if [ ! -f "$f" ]; then
+                warn "$1 is missing its skills"
+                return 1
+            fi
+        done
+        install -d -m 0755 -o root -g root "${SKILLS_DIR%/*}" "$SKILLS_DIR" || return 1
+        for f in "$share"/skills/*.md; do
+            install -m 0644 -o root -g root "$f" "$SKILLS_DIR/${f##*/}" || return 1
+        done
+        log "installed the skills of $(basename -- "$1") in $SKILLS_DIR"
+    fi
     for f in "$SKILLS_DIR"/*.md; do
-        if [ -f "$f" ] && [ ! -f "$share/skills/${f##*/}" ]; then rm -f -- "$f"; fi
+        if [ -f "$f" ] && [ ! -f "$share/skills/${f##*/}" ]; then
+            rm -f -- "$f" || return 1
+        fi
     done
-    for f in "$share"/skills/*.md; do
-        [ -f "$f" ] || die "release is missing its skills"
-        install -m 0644 -o root -g root "$f" "$SKILLS_DIR/${f##*/}"
-    done
-    log "installed the skills in $SKILLS_DIR"
 }
 
 fuse_enabled() {
@@ -1705,8 +1790,10 @@ mode_rollback() {
     [ -n "$cur" ] && swap_link "$cur_t" "$PREVIOUS_LINK"
     install_bin_links
     render_units "$prev_t"
+    install_skills "$prev_t" || warn "the skills in $SKILLS_DIR may not match $prev"
     run systemctl daemon-reload
     run systemctl restart cortexd.service
+    restart_agent
     if healthcheck; then
         log "rolled back to $prev"
         return 0
@@ -1718,11 +1805,12 @@ mode_rollback() {
         swap_link "$prev_t" "$PREVIOUS_LINK"
         install_bin_links
         render_units "$cur_t"
+        install_skills "$cur_t" || warn "the skills in $SKILLS_DIR may not match $cur"
         run systemctl daemon-reload
         run systemctl restart cortexd.service || true
         # Going to a release without the agent removed its unit.
         if [ "$agent_on" -eq 1 ]; then run systemctl enable cortex-agent.service || true; fi
-        if [ "$agent_up" -eq 1 ]; then run systemctl start cortex-agent.service || true; fi
+        if [ "$agent_up" -eq 1 ]; then run systemctl restart cortex-agent.service || true; fi
     fi
     journal_hint
     exit 1
@@ -1825,6 +1913,55 @@ check_trusted_metadata() {
     log "signed metadata: version=$TRUSTED_VERSION channel=$TRUSTED_CHANNEL"
 }
 
+# --verify-only without --offline: download the release for this machine into a private directory that
+# the EXIT trap removes, and check it. No root, nothing installed.
+mode_verify_download() {
+    local base s tb
+    require_release_key
+    section "Tools"
+    detect_arch
+    detect_tools
+    [ "$PREFLIGHT_FAILED" -eq 0 ] || die "cannot verify a release here (see FAIL rows above)"
+
+    section "Download"
+    WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/cortexos-verify.XXXXXX")"
+    chmod 700 "$WORKDIR"
+    mkdir "$WORKDIR/sums" "$WORKDIR/dl"
+    if [ -n "$VERSION" ]; then
+        base="$REPO/releases/download/v$VERSION"
+    else
+        base="$REPO/releases/latest/download"
+    fi
+    log "from $base"
+    fetch "$base/SHA256SUMS" "$WORKDIR/sums/SHA256SUMS" || die "could not download $base/SHA256SUMS"
+    for s in minisig asc sshsig; do
+        fetch "$base/SHA256SUMS.$s" "$WORKDIR/sums/SHA256SUMS.$s" ||
+            die "could not download $base/SHA256SUMS.$s; every release has all three signatures, so this one is not verified"
+    done
+
+    section "Verify"
+    verify_sums "$WORKDIR/sums/SHA256SUMS"
+    verify_every_signature "$WORKDIR/sums/SHA256SUMS"
+    if [ -z "$VERSION" ]; then resolve_latest_version; fi
+    check_trusted_metadata
+    tb="cortexos-$VERSION-linux-$ARCH.tar.zst"
+    fetch "$REPO/releases/download/v$VERSION/$tb" "$WORKDIR/dl/$tb" || die "could not download $tb"
+    check_sum "$WORKDIR/sums/SHA256SUMS" "$WORKDIR/dl/$tb" "$tb"
+    check_listing "$WORKDIR/dl/$tb" "${tb%.tar.zst}"
+    log "OK: $tb (version $VERSION) is an authentic, unmodified CortexOS release asset (verified by $VERIFIED_BY)"
+    log "the download was only checked and is deleted now; nothing was installed"
+}
+
+# The version that a verified SHA256SUMS of the latest release lists for this machine.
+resolve_latest_version() {
+    local listed
+    listed="$(version_from_sums "$WORKDIR/sums/SHA256SUMS")"
+    [ "$(printf '%s\n' "$listed" | grep -c .)" = "1" ] ||
+        die "SHA256SUMS does not list exactly one tarball for $ARCH"
+    valid_version "$listed" || die "SHA256SUMS lists an invalid version '$listed'"
+    VERSION="$listed"
+}
+
 # --verify-only --offline <asset>: signature + checksum + archive layout; no root, no changes.
 mode_verify() {
     local asset="$OFFLINE_TARBALL" base sums
@@ -1910,6 +2047,7 @@ mode_install() {
         else
             base="$REPO/releases/latest/download"
         fi
+        require_release_key
         [ "$DRY_RUN" -eq 1 ] || mkdir "$WORKDIR/sums"
         fetch "$base/SHA256SUMS" "$WORKDIR/sums/SHA256SUMS" || die "could not download $base/SHA256SUMS"
         for s in minisig asc sshsig; do
@@ -1926,11 +2064,7 @@ mode_install() {
         if [ "$DRY_RUN" -eq 1 ]; then
             VERSION="<latest>"
         else
-            listed="$(version_from_sums "$WORKDIR/sums/SHA256SUMS")"
-            [ "$(printf '%s\n' "$listed" | grep -c .)" = "1" ] ||
-                die "SHA256SUMS does not list exactly one tarball for $ARCH"
-            valid_version "$listed" || die "SHA256SUMS lists an invalid version '$listed'"
-            VERSION="$listed"
+            resolve_latest_version
         fi
     fi
     check_trusted_metadata
@@ -1938,7 +2072,9 @@ mode_install() {
     # --- Anti-rollback ----------------------------------------------------------------------
     if [ -n "$cur" ] && [ "$VERSION" != "<latest>" ]; then
         if [ "$VERSION" = "$cur" ]; then
-            log "CortexOS $cur is already installed and current; nothing to do"
+            # The one repair: skills that are missing or changed come back from the installed release.
+            install_skills "$VERSIONS_DIR/$cur" || die "could not restore the skills of $cur in $SKILLS_DIR"
+            log "CortexOS $cur is already installed and current; nothing else to do"
             return 0
         fi
         if ver_lt "$VERSION" "$cur"; then
@@ -2040,9 +2176,9 @@ mode_install() {
     fi
     swap_link "$vdir" "$CURRENT_LINK"
     units_ok=1
-    if ! { install_bin_links && render_units "$vdir" && run systemctl daemon-reload &&
+    if ! { install_bin_links && render_units "$vdir" && install_skills "$vdir" && run systemctl daemon-reload &&
         run systemctl enable cortexd.service; }; then
-        warn "installing the links or units for $VERSION failed"
+        warn "installing the links, units or skills for $VERSION failed"
         units_ok=0
     fi
     if [ "$units_ok" -eq 1 ]; then
@@ -2066,6 +2202,7 @@ mode_install() {
         fi
         install_bin_links
         render_units "$OLD_CURRENT_TARGET"
+        install_skills "$OLD_CURRENT_TARGET" || warn "the skills in $SKILLS_DIR may not match $(basename -- "$OLD_CURRENT_TARGET")"
         run systemctl daemon-reload
         restore_db
         run systemctl restart cortexd.service || true
@@ -2135,7 +2272,7 @@ main() {
     fi
     case "$MODE" in
         repo) mode_repo ;;
-        verify) mode_verify ;;
+        verify) if [ -n "$OFFLINE_TARBALL" ]; then mode_verify; else mode_verify_download; fi ;;
         uninstall) mode_uninstall ;;
         rollback) mode_rollback ;;
         install)

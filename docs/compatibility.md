@@ -103,6 +103,18 @@ Not supported: 32-bit and big-endian CPUs, kernels without `openat2` (< 5.6), cg
 SteamOS. Immutable distributions (Fedora Silverblue / Kinoite) have not been tested yet, because creating `/cortex` on a read-only
 root needs extra steps.
 
+## Measurements
+
+Measured on the reference machine (Ubuntu 25.04, Linux 6.14, 32 cores, December 2026):
+
+| Measurement | Result |
+|---|---|
+| Disk writes from an idle daemon over 300 s | **0 bytes** |
+| In-RAM telemetry buffer | fixed cap, **RAM / 256** clamped to **16 – 128 MiB** (128 MiB on the 64 GB reference machine, 5.2 MiB in use) |
+| eBPF CPU overhead | **0.005 – 0.007 %** |
+| Event ingest into the RAM buffer | **1.58 M events/s** |
+| Repeated count over one `live_*` table | reported as **0 ms**, that is under 1 ms, for all six tables. A first query after a pause takes longer |
+
 ## `cortex doctor --json` reference
 
 `cortex doctor --json` prints one JSON object:

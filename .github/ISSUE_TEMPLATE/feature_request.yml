@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         CortexOS is a local memory, telemetry and reversible-workspace layer that runs underneath the coding agents you already use.
-        It observes and remembers; it does not schedule, message or drive agents. Requests that fit that scope are the most likely to land.
+        It observes and remembers; it does not schedule, message or drive those agents. Its own optional agent looks after the machine. Requests that fit that scope are the most likely to land.
   - type: dropdown
     id: kind
     attributes:

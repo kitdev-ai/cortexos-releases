@@ -55,9 +55,10 @@ local language-model server); missing hardening that has no demonstrated impact.
 
 ## Security architecture overview
 
-- **Local only.** The HTTP API and dashboard listen on `127.0.0.1:9470` and accept only `GET` and `HEAD`
-  (any other method gets HTTP 405). Tenant routes need a bearer token stored in a root-only file. There is no
-  remote service, no account and no telemetry.
+- **Local only.** The HTTP API and dashboard listen on `127.0.0.1:9470` and by default accept only `GET`
+  and `HEAD` (any other method gets HTTP 405). Tenant routes need a bearer token stored in a root-only file, or a
+  browser session that a person opened with `cortex dashboard login`. Control and chat from the browser are two
+  settings, both off by default. There is no remote service, no account and no telemetry.
 - **Kernel-verified identity.** Every caller is identified by the kernel: socket peer credentials and pidfds
   for the local sockets, the FUSE request for `/cortex`, the token for HTTP. Identity is never taken from
   parameters, environment variables or claimed roles.
@@ -67,7 +68,16 @@ local language-model server); missing hardening that has no demonstrated impact.
   policy denies everything.
 - **No agent self-confirmation.** Applying a workspace promotion or an undo requires a human at a real
   terminal who types a one-time nonce. A process the kernel identifies as an agent or its descendant
-  cannot confirm, even when running as root. MCP and HTTP clients can never confirm.
+  cannot confirm, even when running as root; it gets `HUMAN_REQUIRED`. MCP clients and bearer tokens can never confirm.
+  If you allow control from the web, a signed-in person can approve low-risk and medium-risk repairs there; high-risk ones need
+  a terminal.
+- **The optional agent is confined.** `cortex-agent` runs as its own system user and has no rights on the host. It
+  can only ask `cortexd` for a fixed set of actions. Each is checked against policy and the autonomy mode (`ask` by
+  default), runs in its own mount namespace and cgroup with reduced capabilities, seccomp and Landlock, and is recorded
+  with what is needed to undo it. The configuration, database and programs of CortexOS are out of its reach in
+  every mode. `cortex agent stop` ends everything it runs.
+- **Limits of that confinement.** In mode `full_auto`, and for high-risk commands a person approved, a command can change
+  almost anything outside CortexOS itself and could take over the machine indirectly. Use `full_auto` only where you accept that.
 - **Safe execution.** Commands run with a direct `execve` (never through `sh -c`), in a cleared environment,
   with paths resolved under `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`. Changes are written to user files
   by a helper that drops to the file owner's uid with no capabilities.
@@ -78,8 +88,10 @@ local language-model server); missing hardening that has no demonstrated impact.
   chain.
 - **Bounded resource use.** The daemon never observes itself, raw events stay in a fixed-size RAM buffer (16 to 128 MiB, sized from installed memory),
   and write budgets plus a disk-space floor switch it to a read-only safe mode rather than filling your disk.
-- **No language model on any critical path.** The optional local language-model features only read settled
-  data and write clearly labelled, separate sections. Everything works with them switched off.
+- **No language model on any critical path.** `cortexd` calls no chat model. Text written by the agent is stored
+  in separate, clearly labelled sections. Everything except the agent itself works with it switched off.
+- **A remote model sees what the agent sends it.** Secrets are redacted first, but use a local model if nothing may
+  leave the machine.
 
 ## Release signing
 

@@ -38,7 +38,7 @@ is what protects you if this repository itself were compromised.
 ## Download
 
 ```bash
-v=4.0.0
+v=4.0.2
 base=https://github.com/kitdev-ai/cortexos-releases/releases/download/v$v
 for f in "cortexos-$v-linux-x86_64.tar.zst" SHA256SUMS SHA256SUMS.minisig SHA256SUMS.sshsig SHA256SUMS.asc; do
     curl -fLO "$base/$f"
@@ -50,7 +50,21 @@ curl -fLO https://raw.githubusercontent.com/kitdev-ai/cortexos-releases/main/pac
 
 ## The easy way: `install.sh --verify-only`
 
-The installer performs both steps and also inspects the tarball layout. It needs no root and changes nothing:
+The installer performs both steps and also inspects the tarball layout. It needs no root and installs nothing.
+
+It can fetch the release itself (use the installer of 4.0.2 or later):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kitdev-ai/cortexos-releases/main/install.sh -o install.sh
+sh install.sh --verify-only --version 4.0.2      # without --version: the latest stable release
+```
+
+This downloads `SHA256SUMS`, its three signatures and the tarball for this machine to a private temporary
+directory, checks them and deletes them again. All three signature files must be there, and each one that an
+installed tool can check must be good. The output names the signatures it could not check. One good signature
+is needed; with none, it fails.
+
+To check a file you already downloaded, with nothing fetched:
 
 ```bash
 sh install.sh --verify-only --offline "./cortexos-$v-linux-x86_64.tar.zst"
@@ -59,7 +73,12 @@ mkdir -p keys && cp cortexos-release.pub cortexos-release.ssh.pub cortexos-relea
 sh install.sh --verify-only --keys-dir ./keys --offline "./cortexos-$v-linux-x86_64.tar.zst"
 ```
 
-It accepts any release asset name (`.tar.zst`, `.deb`, `.rpm`). It exits non-zero on a bad signature, a
+**What this trusts.** `--verify-only` trusts the public keys embedded in the `install.sh` you run. It proves that
+the release matches that script, so it cannot tell you that the script itself is genuine: a forged installer
+would carry forged keys. Compare the embedded keys with the fingerprints above, or pass `--keys-dir` with keys
+you checked yourself. `--insecure-skip-signature` is refused together with `--verify-only`.
+
+With `--offline` it accepts any release asset name (`.tar.zst`, `.deb`, `.rpm`). It exits non-zero on a bad signature, a
 checksum mismatch, a `SHA256SUMS` that lists the file more than once, or an archive that contains links,
 absolute paths or `..`.
 
@@ -73,7 +92,7 @@ Expected output:
 
 ```text
 Signature and comment signature verified
-Trusted comment: cortexos version=4.0.0 channel=stable timestamp=...
+Trusted comment: cortexos version=4.0.2 channel=stable timestamp=...
 ```
 
 Check that the trusted comment names the version you meant to download. The comment is covered by the
@@ -115,7 +134,7 @@ gpgv --keyring ./cortexos-release.gpg SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Expected: `cortexos-4.0.0-linux-x86_64.tar.zst: OK` for each file you downloaded. Any `FAILED` line means the
+Expected: `cortexos-4.0.2-linux-x86_64.tar.zst: OK` for each file you downloaded. Any `FAILED` line means the
 file is corrupt or has been tampered with. Do not install it.
 
 ## Inspecting the tarball

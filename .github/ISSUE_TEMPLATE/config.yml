@@ -9,3 +9,6 @@ contact_links:
   - name: Compatibility matrix
     url: https://github.com/kitdev-ai/cortexos-releases/blob/main/docs/compatibility.md
     about: Kernel, distribution and init-system support, and how to read `cortex doctor --json`.
+  - name: Troubleshooting
+    url: https://github.com/kitdev-ai/cortexos-releases/blob/main/docs/troubleshooting.md
+    about: Common problems with the daemon, the agent, the dashboard and token budgets.
